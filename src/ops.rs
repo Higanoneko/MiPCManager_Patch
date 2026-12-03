@@ -6,7 +6,7 @@
 use crate::{
     devicelist,
     install::{self, pc_manager_installer, xiaoai_installer},
-    patches::{ai, audio, camera, camera::dotnet, device, hotkey, locale},
+    patches::{ai, audio, camera, camera::dotnet, continuity, device, hotkey, locale},
     uninstall,
 };
 use anyhow::{Context, Result, bail};
@@ -81,6 +81,11 @@ pub fn xiaoai_available() -> bool {
         .is_some()
 }
 
+/// 是否探测到支持局域网互联修复的产品（小米电脑管家或小米互联）。
+pub fn continuity_available() -> bool {
+    install::find_install_root().is_some() || install::find_pc_continuity_root().is_some()
+}
+
 /// 启动时关闭所有小米电脑管家相关进程，返回提示（无进程被关闭时返回 None）。
 pub fn close_all_on_startup() -> Option<String> {
     let n = install::kill_mipcmanager_processes(PROC_MIPCM_ALL);
@@ -115,7 +120,11 @@ pub fn status_lines() -> Vec<String> {
                 let component = install::component_dir(&version);
                 out.push(format!("组件目录：{}", component.display()));
                 push_file_status(&component.join(locale::TARGET_DLL), &mut out);
-                out.push("  其他功能：当前产品仅支持地区伪装".to_string());
+                out.push(format!(
+                    "  局域网互联服务: {}",
+                    continuity::current_state_summary(&root)
+                ));
+                out.push("  其他功能：当前产品仅支持地区伪装与局域网互联修复".to_string());
             }
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
         }
@@ -183,6 +192,10 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
             out.push(format!(
                 "     Wi-Fi 本地路由: {}",
                 audio::wifi_route_state(&component)
+            ));
+            out.push(format!(
+                "  局域网互联服务: {}",
+                continuity::current_state_summary(root)
             ));
             out.push("  -- 设备伪装（版本目录） --".to_string());
             let (dll_ok, model) = device::current_state(&version);
@@ -511,6 +524,142 @@ pub fn revert_audio(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> 
     log.push("✓ 已还原音频流转补丁（MiPCAudio.exe / idmruntime.dll）".to_string());
     log.push(RESTART_HINT.to_string());
     Ok(log)
+}
+
+// ===================== 局域网互联修复 =====================
+
+/// 修复同局域网设备无法互联：为 `micont_service` 及关联服务配置延迟启动与依赖关系，
+/// 并默认按依赖顺序重启服务以立即恢复设备发现。
+pub fn apply_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<String>> {
+    let state_dir = resolve_continuity_state_dir(dir)?;
+    let mut log = Vec::new();
+    run_patch(
+        &PatchOp {
+            procs: &[],
+            required: false,
+            no_kill: true,
+        },
+        &mut log,
+        || continuity::apply(&state_dir, !no_restart),
+        |outcome| {
+            let mut lines = Vec::new();
+            if outcome.configured.is_empty() {
+                lines
+                    .push("• 局域网互联服务已是推荐的延迟启动与依赖配置（跳过修改）。".to_string());
+            } else {
+                lines.push(format!(
+                    "✓ 已更新局域网互联服务配置（延迟启动 + 依赖链）：{}",
+                    outcome.configured.join(", ")
+                ));
+                if outcome.sso_service_present {
+                    lines.push(
+                        "  依赖顺序：MiService → micont_service → dist_service / DistributedService / handoff_service"
+                            .to_string(),
+                    );
+                } else {
+                    lines.push(
+                        "  已为 micont_service 启用延迟启动（当前未检测到 MiService）。"
+                            .to_string(),
+                    );
+                }
+            }
+            if !outcome.already_configured.is_empty() && !outcome.configured.is_empty() {
+                lines.push(format!(
+                    "  以下服务原本已是目标配置（跳过）：{}",
+                    outcome.already_configured.join(", ")
+                ));
+            }
+            if outcome.state_saved {
+                lines.push(format!(
+                    "  已保存原始服务配置备份至：{}",
+                    state_dir.display()
+                ));
+            }
+            if !outcome.restarted.is_empty() {
+                lines.push(format!(
+                    "✓ 已按序重启服务：{}",
+                    outcome.restarted.join(" → ")
+                ));
+            }
+            lines
+        },
+    )?;
+    if no_restart {
+        log.push(
+            "提示：已更新服务启动配置，请重启电脑或手动重启 XiaoMi Continuity Service 使其生效。"
+                .to_string(),
+        );
+    } else {
+        log.push(
+            "提示：局域网互联服务已按依赖顺序重启；如小米电脑管家已运行将自动重连，否则请手动启动。"
+                .to_string(),
+        );
+    }
+    Ok(log)
+}
+
+/// 按状态备份还原 `micont_service` 及关联服务的原始启动配置与依赖。
+pub fn revert_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<String>> {
+    let state_dir = resolve_continuity_state_dir(dir)?;
+    let mut log = Vec::new();
+    run_patch(
+        &PatchOp {
+            procs: &[],
+            required: false,
+            no_kill: true,
+        },
+        &mut log,
+        || continuity::revert(&state_dir, !no_restart),
+        |outcome| {
+            let mut lines = Vec::new();
+            if !outcome.restored.is_empty() {
+                lines.push(format!(
+                    "✓ 已还原局域网互联服务原始配置：{}",
+                    outcome.restored.join(", ")
+                ));
+            }
+            if !outcome.skipped_missing.is_empty() {
+                lines.push(format!(
+                    "  以下服务已不存在（跳过）：{}",
+                    outcome.skipped_missing.join(", ")
+                ));
+            }
+            if !outcome.restarted.is_empty() {
+                lines.push(format!(
+                    "✓ 已按序重启服务：{}",
+                    outcome.restarted.join(" → ")
+                ));
+            }
+            lines
+        },
+    )?;
+    log.push(RESTART_HINT.to_string());
+    Ok(log)
+}
+
+fn resolve_continuity_state_dir(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    let manager_root = install::find_install_root();
+    let continuity_root = install::find_pc_continuity_root();
+    resolve_continuity_state_dir_from_roots(
+        explicit,
+        manager_root.as_deref(),
+        continuity_root.as_deref(),
+    )
+}
+
+fn resolve_continuity_state_dir_from_roots(
+    explicit: Option<PathBuf>,
+    manager_root: Option<&Path>,
+    continuity_root: Option<&Path>,
+) -> Result<PathBuf> {
+    match explicit {
+        Some(dir) if dir.is_dir() => Ok(dir),
+        Some(dir) => bail!("指定的目录不存在：{}", dir.display()),
+        None => manager_root
+            .or(continuity_root)
+            .map(Path::to_path_buf)
+            .context("未找到小米电脑管家或小米互联安装目录（可用 --dir 手动指定状态目录）"),
+    }
 }
 
 // ===================== 设备伪装 =====================
@@ -1138,4 +1287,20 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn continuity_state_dir_accepts_manager_or_pc_continuity() {
+        let manager = Path::new(r"C:\Program Files\MI\XiaomiPCManager");
+        let continuity_root = Path::new(r"C:\Program Files\MI\HyperConnect");
+
+        assert_eq!(
+            resolve_continuity_state_dir_from_roots(None, Some(manager), Some(continuity_root))
+                .unwrap(),
+            manager
+        );
+        assert_eq!(
+            resolve_continuity_state_dir_from_roots(None, None, Some(continuity_root)).unwrap(),
+            continuity_root
+        );
+        assert!(resolve_continuity_state_dir_from_roots(None, None, None).is_err());
+    }
 }

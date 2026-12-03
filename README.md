@@ -14,6 +14,7 @@
 | 📷 **抑制摄像头误报弹窗** | 屏蔽「摄像头暂不可用，点击确定打开设备管理器」这类本机摄像头被误判禁用的弹窗（仅 6.0 以下版本；6.0 起不再需要） |
 | 🖱️ **鼠标快捷键** | 允许把鼠标中键、右键和两个侧键设为小米电脑管家快捷键 |
 | 🔊 **音频流转增强** | 在无线 WiFi 与有线 LAN 之间切换音频流转的网络介质 |
+| 🌐 **局域网互联修复** | 修复同局域网设备搜不到/无法互联：为 `micont_service` 及关联服务配置延迟启动与依赖链，并按序重启服务 |
 | 💻 **设备伪装** | 伪装为指定机型，解锁机型相关功能 |
 | 📦 **安装小米电脑管家** | 自动查找或下载安装包，释放必要的补丁文件后启动安装；安装后如需设备伪装，单独执行「设备伪装」即可 |
 | 📦 **安装超级小爱** | 辅助运行安装包，安装完成后向实际版本目录部署专用 `userenv.dll`（不限制版本） |
@@ -62,6 +63,11 @@ MiPCM_CLI.exe hotkey revert
 MiPCM_CLI.exe audio apply --mode lan     # 有线模式
 MiPCM_CLI.exe audio apply --mode wifi    # 无线模式
 MiPCM_CLI.exe audio revert
+
+# 局域网互联修复（解决同局域网搜不到/连不上手机）
+MiPCM_CLI.exe continuity apply
+MiPCM_CLI.exe continuity apply --no-restart
+MiPCM_CLI.exe continuity revert
 
 # 设备伪装
 MiPCM_CLI.exe device apply --model TM2425   # 代号见 src/devicelist/devicelist.yaml

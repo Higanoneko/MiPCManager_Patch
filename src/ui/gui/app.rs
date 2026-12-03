@@ -53,6 +53,7 @@ fn main() {
 fn refresh(app: &AppWindow) {
     let full = ops::full_features_available();
     app.set_full_features(full);
+    app.set_continuity_available(ops::continuity_available());
     app.set_xiaoai_available(ops::xiaoai_available());
     app.set_camera_supported(ops::camera_hook_available());
     let status = ops::status_lines().join("\n");
@@ -220,6 +221,26 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             let app = app_weak.unwrap();
             run_patch(&app, i18n::tr("gui.op.audio.revert", lang), || {
                 ops::revert_audio(None, false)
+            });
+        }
+    });
+
+    app.on_apply_continuity({
+        let app_weak = app_weak.clone();
+        move || {
+            let app = app_weak.unwrap();
+            run_patch(&app, i18n::tr("gui.op.continuity.apply", lang), || {
+                ops::apply_continuity(None, false)
+            });
+        }
+    });
+
+    app.on_revert_continuity({
+        let app_weak = app_weak.clone();
+        move || {
+            let app = app_weak.unwrap();
+            run_patch(&app, i18n::tr("gui.op.continuity.revert", lang), || {
+                ops::revert_continuity(None, false)
             });
         }
     });
