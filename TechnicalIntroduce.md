@@ -148,7 +148,32 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 
 代码：[`src/patches/audio/mod.rs`](src/patches/audio/mod.rs)
 
-## 补丁五：设备伪装（DeviceSpoof）
+## 补丁五：局域网互联修复（Continuity 服务启动顺序与依赖）
+
+**目标**：Windows 系统服务 `micont_service`（XiaoMi Continuity Service）及关联协同服务 `dist_service`、`DistributedService`、`handoff_service`（完整版安装还会关联 `MiService`）。
+
+**背景与根因（经实机日志确认）**：在部分 Windows 设备上，电脑与手机处于同一局域网 Wi-Fi 且登录同一小米账号、防火墙放行、mDNS/BLE 广播均能正常接收的情况下，小米电脑管家仍无法识别或连接局域网手机，且单纯重启 `XiaomiPCManager.exe` 无效。
+
+对比正常与异常开机日志（`C:\ProgramData\MI\Lyra\Log\micont_service_micont_*.log` 与 `C:\ProgramData\MI\MiService\miservice.log`）发现：
+
+1. `micont_service` 与 `MiService` 默认均为普通 `AUTO_START` 且无服务依赖。
+2. 开机阶段 `micont_service` 的账号模块常在 `MiService` 完成子服务与 SSO 管道初始化（或网卡就绪）前提前发起登录态查询，请求被丢弃后在 5 秒超时（`MiAccountImpl::RefreshAccountRegion: get account region timeout`）且不再重试。
+3. 底层 Lyra 引擎因此停留在未登录状态（`this_account_id=[0000]`、`device_list=0`、`worker_start=0`），将局域网内已收到的同账号手机广播全部过滤；重启桌面端应用不会重启 Windows 服务 `micont_service`。
+
+**方案**：
+
+1. 将 `micont_service` 设为 `AUTO_START (DELAYED)`；若本机安装了 `MiService`，同时添加对 `MiService` 的显式依赖（保留原有其它依赖项）。
+2. 将本机已安装的关联协同服务（`dist_service`、`DistributedService`、`handoff_service`）一并设为 `AUTO_START (DELAYED)` 并添加对 `micont_service` 的依赖，确保启动顺序为 `MiService -> micont_service -> 关联服务`。
+3. 首次修改前将各服务原始启动类型与依赖列表原子写入状态文件 `.mipcm_continuity_services`（保存于产品安装根目录），重复应用幂等，`revert` 按备份精确还原。
+4. 默认按依赖顺序重启上述服务，使当前会话无需重启电脑即可恢复设备发现；`status` 同时对最新 `micont_service` 日志做只读检测，命中开机超时特征时给出提示。
+
+**命令行选项**：
+- `--dir`：指定状态文件保存目录（默认自动探测安装根目录）
+- `--no-restart`：仅修改或还原服务启动配置，不自动重启服务
+
+代码：[`src/patches/continuity/mod.rs`](src/patches/continuity/mod.rs)
+
+## 补丁六：设备伪装（DeviceSpoof）
 
 **目标**：在 `XiaomiPcManager.exe` 同目录释放代理 `msimg32.dll` + 写入注册表机型。
 
@@ -233,6 +258,7 @@ device_list:
 | 鼠标快捷键 | 修改 `dist/static/js/main.js`，捕获两个侧键并解除搜索项的中键/右键禁用 | 从 `main.js.orig.bak` 恢复原文件 |
 | 音频流转 | 等长修改 `MiPCAudio.exe` 与 `idmruntime.dll` 的三处网卡类型判断 | 从 `.orig.bak` 恢复原文件 |
 | 有线音频路由 | 在有线模式下按需创建 metric=1 的持久 Wi-Fi 本地子网路由，并在版本目录记录 `.mipcm_audio_wifi_route` | 只删除本工具有状态记录的路由和状态文件 |
+| 局域网互联修复 | 通过 `sc.exe` 将 `micont_service` 及已安装的关联协同服务改为延迟启动并补齐依赖链，在安装根目录记录 `.mipcm_continuity_services`，并按序重启服务 | 按状态文件精确还原各服务原始启动类型与依赖，并移除状态文件 |
 | 设备伪装 | 向小米电脑管家版本目录部署 `msimg32.dll`，并写入 `HKCU\Software\SmartSharePatch\SpoofDevice` | 恢复或删除代理 DLL，并删除注册表值 |
 | 超级小爱 | 安装时临时部署、随后恢复安装包目录中的 `userenv.dll`；安装后向实际版本目录部署该 DLL | 根据 `.orig.bak` 恢复原文件，或删除本工具部署的 DLL |
 | 安装包下载 | 把用户指定 URL 下载到 Patcher 目录的 `.download.tmp`，成功后再重命名为 `.exe`；不会覆盖已有目标 | 用户可自行删除已下载安装包 |
@@ -264,6 +290,7 @@ src/
 │   ├── camera/                  # 摄像头弹窗抑制与 .NET 方法体处理
 │   ├── hotkey/mod.rs            # 鼠标中键、右键与侧键快捷键
 │   ├── audio/mod.rs             # 音频流转与 Wi-Fi 本地路由
+│   ├── continuity/mod.rs        # 局域网互联修复（micont_service 延迟启动与依赖）
 │   ├── device/                  # 设备伪装及内嵌 msimg32.dll
 │   └── ai/                      # 超级小爱及内嵌 userenv.dll
 ├── install/

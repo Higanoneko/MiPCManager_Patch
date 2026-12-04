@@ -42,6 +42,11 @@ enum Command {
         #[command(subcommand)]
         action: AudioAction,
     },
+    /// 修复同局域网设备无法互联（优化 micont_service 延迟启动与服务依赖并按序重启）
+    Continuity {
+        #[command(subcommand)]
+        action: ContinuityAction,
+    },
     /// 设备伪装（释放 msimg32.dll + 写入机型注册表）
     Device {
         #[command(subcommand)]
@@ -130,6 +135,28 @@ enum AudioAction {
         dir: Option<PathBuf>,
         #[arg(long)]
         no_kill: bool,
+    },
+}
+
+#[derive(Subcommand, Clone)]
+enum ContinuityAction {
+    /// 修复同局域网设备无法互联（配置延迟启动与依赖并按序重启服务）
+    Apply {
+        /// 指定安装根目录（保存还原状态文件，默认自动探测）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 仅修改服务启动配置，不自动重启相关服务
+        #[arg(long)]
+        no_restart: bool,
+    },
+    /// 还原局域网互联服务的原始启动配置与依赖
+    Revert {
+        /// 指定安装根目录（默认自动探测）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 仅还原服务启动配置，不自动重启相关服务
+        #[arg(long)]
+        no_restart: bool,
     },
 }
 
@@ -289,6 +316,16 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
             }
             AudioAction::Revert { dir, no_kill } => {
                 print_log(ops::revert_audio(dir, no_kill)?);
+                Ok(())
+            }
+        },
+        Command::Continuity { action } => match action {
+            ContinuityAction::Apply { dir, no_restart } => {
+                print_log(ops::apply_continuity(dir, no_restart)?);
+                Ok(())
+            }
+            ContinuityAction::Revert { dir, no_restart } => {
+                print_log(ops::revert_continuity(dir, no_restart)?);
                 Ok(())
             }
         },
