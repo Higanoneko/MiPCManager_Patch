@@ -56,9 +56,9 @@ pub fn run_powershell(script: &str) -> Result<String> {
     Ok(stdout)
 }
 
-/// 返回系统自带的 Windows PowerShell 5.1 路径，不依赖 `PATH`，也不会选择 `pwsh.exe`。
+/// 返回系统 Windows\System32 目录下的受信任系统工具路径（不依赖 `PATH`）。
 #[cfg(windows)]
-pub(crate) fn system_powershell_path() -> Result<PathBuf> {
+pub(crate) fn system32_tool_path(rel_path: &str) -> Result<PathBuf> {
     let mut buffer = vec![0_u16; 32_768];
     // SAFETY: buffer 指向可写的 u16 数组，长度以 u32 准确传入。
     let length = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
@@ -69,15 +69,22 @@ pub(crate) fn system_powershell_path() -> Result<PathBuf> {
         bail!("Windows 系统目录路径过长");
     }
     let windows_dir = PathBuf::from(OsString::from_wide(&buffer[..length as usize]));
-    let powershell = windows_dir
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    if !powershell.is_file() {
-        bail!("未找到系统 Windows PowerShell：{}", powershell.display());
+    let tool = windows_dir.join("System32").join(rel_path);
+    if !tool.is_file() {
+        bail!("未找到系统工具：{}", tool.display());
     }
-    Ok(powershell)
+    Ok(tool)
+}
+
+#[cfg(windows)]
+pub(crate) fn decode_console_bytes(bytes: &[u8]) -> String {
+    decode_powershell_output(bytes)
+}
+
+/// 返回系统自带的 Windows PowerShell 5.1 路径，不依赖 `PATH`，也不会选择 `pwsh.exe`。
+#[cfg(windows)]
+pub(crate) fn system_powershell_path() -> Result<PathBuf> {
+    system32_tool_path(r"WindowsPowerShell\v1.0\powershell.exe")
 }
 
 #[cfg(windows)]
@@ -142,6 +149,16 @@ pub fn run_powershell(_script: &str) -> Result<String> {
 #[cfg(not(windows))]
 pub(crate) fn system_powershell_path() -> Result<PathBuf> {
     bail!("系统 Windows PowerShell 仅支持 Windows")
+}
+
+#[cfg(not(windows))]
+pub(crate) fn system32_tool_path(_rel_path: &str) -> Result<PathBuf> {
+    bail!("Windows System32 工具仅支持 Windows")
+}
+
+#[cfg(not(windows))]
+pub(crate) fn decode_console_bytes(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(all(test, windows))]

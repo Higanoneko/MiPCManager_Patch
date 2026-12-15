@@ -233,13 +233,12 @@ impl From<ModeArg> for ops::BroadcastMode {
 }
 
 fn main() {
-    elevate::ensure_elevated();
-    let lang = i18n::detect_lang();
-    if let Some(message) = ops::close_all_on_startup() {
-        println!("{message}");
-    }
-
     let cli = Cli::parse();
+    if !matches!(cli.command, Some(Command::Status)) {
+        elevate::ensure_elevated();
+    }
+    let lang = i18n::detect_lang();
+
     let result = match cli.command {
         Some(cmd) => run(cmd, lang),
         #[cfg(feature = "cli")]

@@ -5,7 +5,11 @@ pub mod xiaoai_installer;
 
 use anyhow::{Context, Result, bail};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// 默认安装根目录。
 pub const DEFAULT_INSTALL_ROOT: &str = r"C:\Program Files\MI\XiaomiPCManager";
@@ -291,13 +295,15 @@ pub fn ensure_backup(file: &Path) -> Result<PathBuf> {
     Ok(bak)
 }
 
-/// 从备份还原目标文件。
+/// 从备份还原目标文件（原子替换写入）。
 pub fn restore_backup(file: &Path) -> Result<()> {
     let bak = backup_path(file);
     if !bak.exists() {
         bail!("未找到备份文件 {}", bak.display());
     }
-    fs::copy(&bak, file)
+    let bytes = fs::read(&bak)
+        .with_context(|| format!("读取备份文件失败 {} -> {}", bak.display(), file.display()))?;
+    write_file_atomic(file, &bytes)
         .with_context(|| format!("还原失败 {} -> {}", bak.display(), file.display()))?;
     Ok(())
 }
@@ -309,20 +315,134 @@ pub fn backup_path(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// 原子写回：先写到同目录临时文件再替换，降低写坏风险。
+/// 原子写回：先写到同目录唯一临时文件并刷盘，再通过系统原子替换覆盖目标（失败时保留原文件完好）。
 pub fn write_file_atomic(file: &Path, data: &[u8]) -> Result<()> {
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = {
         let mut s = file.as_os_str().to_os_string();
-        s.push(".patch.tmp");
+        s.push(format!(".{}.{seq}.patch.tmp", std::process::id()));
         PathBuf::from(s)
     };
-    fs::write(&tmp, data).with_context(|| format!("写入临时文件失败 {}", tmp.display()))?;
-    // Windows 上 rename 覆盖已存在文件会失败，先删原文件。
-    if file.exists() {
-        fs::remove_file(file).with_context(|| format!("删除旧文件失败 {}", file.display()))?;
+
+    let write_res = (|| -> Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("创建临时文件失败 {}", tmp.display()))?;
+        f.write_all(data)
+            .with_context(|| format!("写入临时文件失败 {}", tmp.display()))?;
+        f.sync_all()
+            .with_context(|| format!("刷盘临时文件失败 {}", tmp.display()))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
-    fs::rename(&tmp, file).with_context(|| format!("替换文件失败 {}", file.display()))?;
+
+    if let Err(err) = replace_file_same_volume(&tmp, file) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     Ok(())
+}
+
+#[cfg(windows)]
+fn replace_file_same_volume(tmp: &Path, dst: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            lp_replaced_file_name: *const u16,
+            lp_replacement_file_name: *const u16,
+            lp_backup_file_name: *const u16,
+            dw_replace_flags: u32,
+            lp_exclude: *mut core::ffi::c_void,
+            lp_reserved: *mut core::ffi::c_void,
+        ) -> i32;
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    const REPLACEFILE_WRITE_THROUGH: u32 = 0x0000_0001;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_NOT_SUPPORTED: u32 = 50;
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT: u32 = 1176;
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: u32 = 1177;
+
+    let mut tmp_w: Vec<u16> = tmp.as_os_str().encode_wide().collect();
+    tmp_w.push(0);
+    let mut dst_w: Vec<u16> = dst.as_os_str().encode_wide().collect();
+    dst_w.push(0);
+
+    if dst.exists() {
+        let ok = unsafe {
+            ReplaceFileW(
+                dst_w.as_ptr(),
+                tmp_w.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_WRITE_THROUGH,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = unsafe { GetLastError() };
+        if !matches!(
+            err,
+            ERROR_FILE_NOT_FOUND
+                | ERROR_NOT_SUPPORTED
+                | ERROR_UNABLE_TO_MOVE_REPLACEMENT
+                | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+        ) {
+            return Err(anyhow::Error::new(std::io::Error::from_raw_os_error(
+                err as i32,
+            )))
+            .with_context(|| {
+                format!(
+                    "原子替换目标文件失败（原文件已保留，Win32 error {err}）：{}",
+                    dst.display()
+                )
+            });
+        }
+    }
+
+    let moved = unsafe {
+        MoveFileExW(
+            tmp_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        let err = unsafe { GetLastError() };
+        return Err(anyhow::Error::new(std::io::Error::from_raw_os_error(
+            err as i32,
+        )))
+        .with_context(|| {
+            format!(
+                "替换文件失败（Win32 error {err}）：{} -> {}",
+                tmp.display(),
+                dst.display()
+            )
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file_same_volume(tmp: &Path, dst: &Path) -> Result<()> {
+    fs::rename(tmp, dst).with_context(|| format!("替换文件失败 {}", dst.display()))
 }
 
 #[cfg(test)]
@@ -374,6 +494,52 @@ mod tests {
         assert_eq!(component_dir(&old), old);
         assert_eq!(runtime_native_dir(&v6), v6.join(MISMART_SHARE_REL));
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn review_failed_rename_must_preserve_original() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = fixture_root("atomic_preserve");
+        let dst = root.join("target.bin");
+        fs::write(&dst, b"original").unwrap();
+
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&dst)
+            .unwrap();
+
+        let err = write_file_atomic(&dst, b"replacement").unwrap_err();
+        drop(_lock);
+
+        assert_eq!(
+            fs::read(&dst).unwrap(),
+            b"original",
+            "替换失败后原文件被丢失: {err:#}"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".patch.tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "失败后不应残留临时文件");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_backup_writes_atomically() {
+        let root = fixture_root("restore_atomic");
+        let dst = root.join("config.bin");
+        fs::write(&dst, b"factory").unwrap();
+        ensure_backup(&dst).unwrap();
+        write_file_atomic(&dst, b"modified").unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"modified");
+
+        restore_backup(&dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"factory");
         fs::remove_dir_all(root).unwrap();
     }
 

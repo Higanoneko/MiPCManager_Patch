@@ -13,33 +13,6 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 小米电脑管家相关进程（不含扩展名），用于启动时全量关闭的兜底匹配。
-pub const PROC_MIPCM_ALL: &[&str] = &[
-    "XiaomiPcManager",
-    "XiaomiPcHost",
-    "micont_service",
-    "MiPCAudio",
-    "MiDistributedCameraBroker",
-    "MiDistributedCameraBroker32",
-    "MiHygieneBroker",
-    "MiPlayCastService",
-    "MiScreenShare",
-    "MiSmartShareDevice",
-    "MiSmartShareHandoff",
-    "mistreamservice",
-    "PcClipboard",
-    "PcyybAssistant",
-    "XaAppStore",
-    "handoff_svc",
-    "dist_service",
-    "DistributedService",
-    "MAFSvr",
-    "MASFvr",
-    "OSDLauncher",
-    "OSDUtility",
-    "SambaServer",
-];
-
 /// 各功能在打补丁前需要关闭的进程（不含扩展名）。补丁后由用户手动重新打开。
 pub const PROC_LOCALE: &[&str] = &["micont_service"];
 pub const PROC_CAMERA: &[&str] = &["XiaomiPcManager"];
@@ -84,12 +57,6 @@ pub fn xiaoai_available() -> bool {
 /// 是否探测到支持局域网互联修复的产品（小米电脑管家或小米互联）。
 pub fn continuity_available() -> bool {
     install::find_install_root().is_some() || install::find_pc_continuity_root().is_some()
-}
-
-/// 启动时关闭所有小米电脑管家相关进程，返回提示（无进程被关闭时返回 None）。
-pub fn close_all_on_startup() -> Option<String> {
-    let n = install::kill_mipcmanager_processes(PROC_MIPCM_ALL);
-    (n > 0).then(|| format!("已关闭 {n} 个小米电脑管家相关进程。"))
 }
 
 // ===================== 状态汇总 =====================
@@ -247,7 +214,7 @@ where
     } else {
         close_apps(op.procs, op.no_kill, log);
     }
-    let result = retry_patch_after_access_denied(op.procs, log, action)?;
+    let result = retry_patch_after_access_denied(op.procs, op.no_kill, log, action)?;
     log.extend(on_success(&result));
     Ok(())
 }
@@ -529,7 +496,7 @@ pub fn revert_audio(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> 
 // ===================== 局域网互联修复 =====================
 
 /// 修复同局域网设备无法互联：为 `micont_service` 及关联服务配置延迟启动与依赖关系，
-/// 并默认按依赖顺序重启服务以立即恢复设备发现。
+/// 注册用户登录桌面自愈守护任务 `\MiPCM_ContinuityLogonGuard`，并默认按依赖顺序重启服务以立即恢复设备发现。
 pub fn apply_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<String>> {
     let state_dir = resolve_continuity_state_dir(dir)?;
     let mut log = Vec::new();
@@ -558,7 +525,7 @@ pub fn apply_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<St
                     );
                 } else {
                     lines.push(
-                        "  已为 micont_service 启用延迟启动（当前未检测到 MiService）。"
+                        "  已为 micont_service 启用延迟启动（当前未检测到可用 MiService）。"
                             .to_string(),
                     );
                 }
@@ -567,6 +534,17 @@ pub fn apply_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<St
                 lines.push(format!(
                     "  以下服务原本已是目标配置（跳过）：{}",
                     outcome.already_configured.join(", ")
+                ));
+            }
+            if outcome.logon_task_created {
+                lines.push(format!(
+                    "✓ 已注册用户登录桌面自愈守护计划任务：{}（防锁屏提前启动失联）",
+                    continuity::LOGON_TASK_NAME
+                ));
+            } else if outcome.logon_task_updated {
+                lines.push(format!(
+                    "✓ 已刷新用户登录桌面自愈守护计划任务：{}",
+                    continuity::LOGON_TASK_NAME
                 ));
             }
             if outcome.state_saved {
@@ -586,19 +564,19 @@ pub fn apply_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<St
     )?;
     if no_restart {
         log.push(
-            "提示：已更新服务启动配置，请重启电脑或手动重启 XiaoMi Continuity Service 使其生效。"
+            "提示：已更新服务启动配置与登录守护任务，请重启电脑或手动重启 XiaoMi Continuity Service 使其生效。"
                 .to_string(),
         );
     } else {
         log.push(
-            "提示：局域网互联服务已按依赖顺序重启；如小米电脑管家已运行将自动重连，否则请手动启动。"
+            "提示：局域网互联服务已按依赖顺序重启，并已开启登录自愈守护；如小米电脑管家已运行将自动重连，否则请手动启动。"
                 .to_string(),
         );
     }
     Ok(log)
 }
 
-/// 按状态备份还原 `micont_service` 及关联服务的原始启动配置与依赖。
+/// 按状态备份还原 `micont_service` 及关联服务的原始启动配置与依赖，并移除登录自愈守护任务。
 pub fn revert_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<String>> {
     let state_dir = resolve_continuity_state_dir(dir)?;
     let mut log = Vec::new();
@@ -612,6 +590,12 @@ pub fn revert_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<S
         || continuity::revert(&state_dir, !no_restart),
         |outcome| {
             let mut lines = Vec::new();
+            if outcome.logon_task_removed {
+                lines.push(format!(
+                    "✓ 已移除用户登录桌面自愈守护计划任务：{}",
+                    continuity::LOGON_TASK_NAME
+                ));
+            }
             if !outcome.restored.is_empty() {
                 lines.push(format!(
                     "✓ 已还原局域网互联服务原始配置：{}",
@@ -622,6 +606,12 @@ pub fn revert_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<S
                 lines.push(format!(
                     "  以下服务已不存在（跳过）：{}",
                     outcome.skipped_missing.join(", ")
+                ));
+            }
+            if !outcome.skipped_modified.is_empty() {
+                lines.push(format!(
+                    "  ⚠ 以下服务已被用户或其它工具修改，已跳过覆盖并保留冲突记录：{}",
+                    outcome.skipped_modified.join(", ")
                 ));
             }
             if !outcome.restarted.is_empty() {
@@ -1095,9 +1085,11 @@ fn close_apps_required(procs: &[&str], no_kill: bool, log: &mut Vec<String>) -> 
     Ok(())
 }
 
-/// 文件被进程占用时，Windows 常返回 access denied；此时关闭对应进程并重试一次。
+/// 文件被进程占用时，Windows 常返回 access denied / sharing violation；
+/// 当未禁用自动杀进程（`no_kill == false`）时，关闭对应进程并重试一次。
 fn retry_patch_after_access_denied<T, F>(
     procs: &[&str],
+    no_kill: bool,
     log: &mut Vec<String>,
     mut patch: F,
 ) -> Result<T>
@@ -1106,7 +1098,7 @@ where
 {
     match patch() {
         Ok(v) => Ok(v),
-        Err(e) if is_access_denied(&e) => {
+        Err(e) if is_access_denied(&e) && !no_kill => {
             log.push(format!(
                 "遇到拒绝访问，正在关闭相关进程后重试一次：{}",
                 procs.join(", ")
@@ -1123,6 +1115,10 @@ where
             }
             patch()
         }
+        Err(e) if is_access_denied(&e) => Err(e).context(format!(
+            "目标文件正被占用且已启用 --no-kill，未自动关闭进程（{}）；请手动退出相关程序后重试",
+            procs.join(", ")
+        )),
         Err(e) => Err(e),
     }
 }
@@ -1130,7 +1126,8 @@ where
 fn is_access_denied(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
-            io.kind() == std::io::ErrorKind::PermissionDenied || io.raw_os_error() == Some(5)
+            io.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(io.raw_os_error(), Some(5) | Some(32) | Some(1175))
         })
     })
 }
@@ -1302,5 +1299,24 @@ mod tests {
             continuity_root
         );
         assert!(resolve_continuity_state_dir_from_roots(None, None, None).is_err());
+    }
+
+    #[test]
+    fn no_kill_skips_retry_on_access_denied() {
+        let mut log = Vec::new();
+        let mut attempts = 0usize;
+        let err = retry_patch_after_access_denied::<(), _>(
+            &["NonExistentProc"],
+            true,
+            &mut log,
+            || {
+                attempts += 1;
+                Err(anyhow::Error::new(std::io::Error::from_raw_os_error(5)))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 1, "--no-kill 时不应重试杀进程");
+        assert!(format!("{err:#}").contains("--no-kill"));
+        assert!(log.is_empty());
     }
 }

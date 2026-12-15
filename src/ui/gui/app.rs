@@ -17,10 +17,6 @@ fn main() {
 fn main() {
     elevate::ensure_elevated();
 
-    if let Some(message) = ops::close_all_on_startup() {
-        let _ = message;
-    }
-
     let lang = i18n::detect_lang();
 
     let app = AppWindow::new().unwrap();
