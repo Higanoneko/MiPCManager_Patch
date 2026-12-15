@@ -143,13 +143,11 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
             } else {
                 push_file_status(&component.join(camera::TARGET_DLL), out);
             }
-            let hotkey_path = component.join(hotkey::TARGET_RELATIVE_PATH);
-            let hotkey_state = if hotkey_path.exists() {
-                hotkey::current_state(&hotkey_path)
+            let hotkey_state = match hotkey_file_for_version(&version) {
+                Some(hotkey_path) => hotkey::current_state(&hotkey_path)
                     .map(|state| state.label().to_string())
-                    .unwrap_or_else(|error| format!("读取失败：{error}"))
-            } else {
-                "目标文件不存在".to_string()
+                    .unwrap_or_else(|error| format!("读取失败：{error}")),
+                None => "目标文件不存在".to_string(),
             };
             out.push(format!("  鼠标快捷键: {hotkey_state}"));
             out.push("  -- 音频流转广播模式 --".to_string());
@@ -345,11 +343,7 @@ pub fn revert_camera(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>>
 // ===================== 鼠标快捷键 =====================
 
 pub fn apply_mouse_hotkeys(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    let dir = resolve_component_dir_or(dir)?;
-    let path = dir.join(hotkey::TARGET_RELATIVE_PATH);
-    if !path.is_file() {
-        bail!("在 {} 中未找到快捷键设置脚本", path.display());
-    }
+    let path = resolve_hotkey_file(dir)?;
     let mut log = Vec::new();
     run_patch(
         &PatchOp {
@@ -376,11 +370,7 @@ pub fn apply_mouse_hotkeys(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<St
 }
 
 pub fn revert_mouse_hotkeys(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    let dir = resolve_component_dir_or(dir)?;
-    let path = dir.join(hotkey::TARGET_RELATIVE_PATH);
-    if !path.is_file() {
-        bail!("在 {} 中未找到快捷键设置脚本", path.display());
-    }
+    let path = resolve_hotkey_file(dir)?;
     let mut log = Vec::new();
     run_patch(
         &PatchOp {
@@ -1022,6 +1012,39 @@ pub fn resolve_component_dir_or(explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(component)
 }
 
+/// 在给定版本目录（或直接传入的组件目录）下查找快捷键 Web 脚本 `dist/static/js/main.js`。
+///
+/// 兼容两种 6.x 目录结构：如 6.0.0.39 将 `dist` 直接放在版本根目录，而部分 6.0.x 版本放在 `MiSmartShare` 下。
+pub fn hotkey_file_for_version(version_dir: &Path) -> Option<PathBuf> {
+    let direct = version_dir.join(hotkey::TARGET_RELATIVE_PATH);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let component = install::component_dir(version_dir).join(hotkey::TARGET_RELATIVE_PATH);
+    if component.is_file() {
+        return Some(component);
+    }
+    None
+}
+
+/// 解析快捷键设置的 `main.js` 路径：显式 `--dir` 优先，否则自动探测。
+pub fn resolve_hotkey_file(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    let base = resolve_full_version_dir_or(explicit)?;
+    if let Some(found) = hotkey_file_for_version(&base) {
+        return Ok(found);
+    }
+    let direct = base.join(hotkey::TARGET_RELATIVE_PATH);
+    let component = install::component_dir(&base).join(hotkey::TARGET_RELATIVE_PATH);
+    if direct == component {
+        bail!("未找到快捷键设置脚本：{}", direct.display());
+    }
+    bail!(
+        "在 {} 与 {} 中均未找到快捷键设置脚本",
+        direct.display(),
+        component.display()
+    );
+}
+
 /// 解析超级小爱最新版本目录。
 pub fn resolve_xiaoai_version_dir_or(explicit: Option<PathBuf>) -> Result<PathBuf> {
     match explicit {
@@ -1299,6 +1322,27 @@ mod tests {
             continuity_root
         );
         assert!(resolve_continuity_state_dir_from_roots(None, None, None).is_err());
+    }
+
+    #[test]
+    fn hotkey_resolution_handles_version_root_and_mismartshare() {
+        let root_direct = fixture_root("hotkey_direct");
+        let v_direct = root_direct.join("6.0.0.39");
+        let direct_js = v_direct.join(hotkey::TARGET_RELATIVE_PATH);
+        fs::create_dir_all(direct_js.parent().unwrap()).unwrap();
+        fs::write(&direct_js, b"js").unwrap();
+        assert_eq!(hotkey_file_for_version(&v_direct), Some(direct_js));
+        fs::remove_dir_all(root_direct).unwrap();
+
+        let root_nested = fixture_root("hotkey_nested");
+        let v_nested = root_nested.join("6.0.2.19");
+        let nested_js = v_nested
+            .join(install::MISMART_SHARE_REL)
+            .join(hotkey::TARGET_RELATIVE_PATH);
+        fs::create_dir_all(nested_js.parent().unwrap()).unwrap();
+        fs::write(&nested_js, b"js").unwrap();
+        assert_eq!(hotkey_file_for_version(&v_nested), Some(nested_js));
+        fs::remove_dir_all(root_nested).unwrap();
     }
 
     #[test]

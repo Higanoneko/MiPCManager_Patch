@@ -17,7 +17,7 @@
 
 工具自动探测 `XiaomiPCManager`、小米互联 / 互联互通（`PcContinuity` / `HyperConnect`）与超级小爱（`XiaoaiAgent`）的最新安装版本：
 
-- **XiaomiPCManager**（完整版）：位于 `C:\Program Files\MI\XiaomiPCManager`，支持所有补丁功能。查看状态（`status` / `--help` / 打开 GUI）不关闭任何运行进程，仅在具体补丁写入时按功能关闭所需进程。工具截取版本目录名（如 `6.0.2.19`）并按数值判断版本：**≥ 6.0** 时各功能组件位于 `<版本目录>\MiSmartShare`，旧版组件直接在版本目录下；`msimg32.dll` 始终与 `XiaomiPCManager.exe` 同在版本目录。6.0 及以上版本不再需要摄像头弹窗补丁。
+- **XiaomiPCManager**（完整版）：位于 `C:\Program Files\MI\XiaomiPCManager`，支持所有补丁功能。查看状态（`status` / `--help` / 打开 GUI）不关闭任何运行进程，仅在具体补丁写入时按功能关闭所需进程。工具截取版本目录名（如 `6.0.2.19`）并按数值判断版本：**≥ 6.0** 时各功能组件位于 `<版本目录>\MiSmartShare`（设置页脚本同时兼容版本根目录 `dist\static\js\main.js`），旧版组件直接在版本目录下；`msimg32.dll` 始终与 `XiaomiPCManager.exe` 同在版本目录。6.0 及以上版本不再需要摄像头弹窗补丁。
 - **PcContinuity**（小米互联）：位于 `C:\Program Files\MI\PcContinuity`，目前**仅支持地区伪装**。
 - **HyperConnect**（小米互联互通 2.0）：位于 `C:\Program Files\MI\HyperConnect`，原生互联 DLL 在版本目录下的 `resources\native-interconnect\win32` 子目录（`micont_rtm.dll`、`micont_service.exe` 等），同样**仅支持地区伪装**。
 - **XiaoaiAgent**（超级小爱）：位于 `C:\Program Files\MI\XiaoaiAgent`，工具从其子目录中选择版本号最高的目录，不对具体版本设置适配限制。
@@ -91,7 +91,7 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 
 ## 补丁三：鼠标快捷键（含两个侧键）
 
-**目标**：`dist/static/js/main.js`（小米电脑管家设置页的压缩 Web 资源）
+**目标**：`dist/static/js/main.js`（小米电脑管家设置页的压缩 Web 资源；6.x 兼容 `<版本目录>\dist\static\js\main.js`（如 6.0.0.39）与 `<版本目录>\MiSmartShare\dist\static\js\main.js` 两种布局）
 
 快捷键配置链路由三层组成：设置页通过 `hot_key` 字段提交由 `+` 分隔的按键名；`XiaomiPcManager.dll` 中的 `JsSetShareDesktopHandler` / `JsSetSearchFileHandler` 将其拆成最多三个字符串并交给 `MiSmartShareClrWrapper`；`MiScreenShare.exe` 中可见配置路径 `Software\Timi Personal Computing\MiScreenShare\ShortCutKey` 以及 `go_back`、`go_home`、`switch_task`、`open_clipboard`、`open_ai_search` 等动作名。实际快捷键值并非安装目录中的 INI 配置。
 
@@ -106,7 +106,7 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 | 侧键 1（后退） | `XMouseButtonDown` |
 | 侧键 2（前进） | `XMouseButtonDown2` |
 
-补丁还解除“打开搜索”对中键和右键的界面禁用。左键用于聚焦输入框且底层没有对应快捷键配置值，因此不纳入补丁。实现使用两组唯一文本特征，不依赖固定文件偏移；版本结构不匹配时会拒绝写入。原始 `main.js` 自动保存为 `.orig.bak`，重复应用幂等，还原时直接恢复备份。
+补丁还解除“打开搜索”对中键和右键的界面禁用。左键用于聚焦输入框且底层没有对应快捷键配置值，因此不纳入补丁。实现兼容 5.8 与 6.0.0.39 多变体唯一文本特征锚点，不依赖固定文件偏移；版本结构不匹配时会拒绝写入。原始 `main.js` 自动保存为 `.orig.bak`，重复应用幂等；还原时按特征精确原地回退以保留 `main.js` 上可能存在的其他独立修改，当检测到快捷键已处于 `Original` 状态时拒绝直接用 `.orig.bak` 整文件覆盖。
 
 代码：[`src/patches/hotkey/mod.rs`](src/patches/hotkey/mod.rs)
 
@@ -135,13 +135,13 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 
 仅替换上述三处会让广播身份使用有线 MAC，但实际 WFD 音频会话由 `MiPlayCastService.exe` 子进程建立。抓取日志可见故障场景已完成发现、认证与 `SETUP`，PC 发出 `PLAY` 后手机立刻发送 `wfd_trigger_method: TEARDOWN`，且没有 RTP 音频包。根因是有线与 Wi-Fi 同时在线且同一 IPv4 子网时，Windows 因有线跃点更低，令该会话从有线接口出站，手机发现身份与媒体接口不一致而拒绝播放。
 
-因此 `audio apply --mode lan` 默认会新增一条由工具记录和管理的 **持久 Wi-Fi 本地子网路由**（路由跃点为 1）。它只匹配 Wi-Fi 的本地 IPv4 前缀；互联网默认路由继续按用户原有的有线跃点选择。切回 `--mode wifi` 或执行 `audio revert` 会只删除本工具创建的该条路由。必要时可用 `--no-wifi-local-route` 关闭此行为。
+因此 `audio apply --mode wifi` 默认会新增一条由工具记录和管理的 **持久 Wi-Fi 本地子网路由**（路由跃点为 1）。它只匹配 Wi-Fi 的本地 IPv4 前缀；互联网默认路由继续按用户原有的有线跃点选择。切回 `--mode lan` 或执行 `audio revert` 会只删除本工具创建的该条路由。必要时可用 `--no-wifi-local-route` 关闭此行为。
 
-定位采用指令块特征（含其后的 `jne`，保证唯一）而非硬编码偏移，已在版本升级（5.8.0.14 -> 5.8.0.74）后验证仍精确命中。等长字节替换、幂等、可还原；WiFi 态输出与出厂逐字节一致。
+定位采用指令块特征（含其后的 `jne`，保证唯一）而非硬编码偏移，已在版本升级（5.8.0.14 -> 5.8.0.74）后验证仍精确命中。等长字节替换、幂等、可还原；WiFi 态输出与出厂逐字节一致。音频还原会校验 `MiPCAudio.exe` 与 `idmruntime.dll` 双文件状态，缺失已修改文件时明确报错而不静默跳过或复活已删除二进制，所有写回均通过原子替换完成。
 
 **命令行选项**：
 - `--mode wifi|lan`：选择网络介质
-- `--no-wifi-local-route`：有线广播时不添加 Wi-Fi 本地子网优先路由
+- `--no-wifi-local-route`：无线广播时不添加 Wi-Fi 本地子网优先路由
 - `--no-kill`：不自动关闭相关进程
 
 代码：[`src/patches/audio/mod.rs`](src/patches/audio/mod.rs)
@@ -256,7 +256,7 @@ device_list:
 | 摄像头弹窗 | 为 `PcControlCenter.dll` 追加 `.mipatch` 节并改写目标方法 RVA | 从 `.orig.bak` 恢复原 DLL |
 | 鼠标快捷键 | 修改 `dist/static/js/main.js`，捕获两个侧键并解除搜索项的中键/右键禁用 | 从 `main.js.orig.bak` 恢复原文件 |
 | 音频流转 | 等长修改 `MiPCAudio.exe` 与 `idmruntime.dll` 的三处网卡类型判断 | 从 `.orig.bak` 恢复原文件 |
-| 有线音频路由 | 在有线模式下按需创建 metric=1 的持久 Wi-Fi 本地子网路由，并在版本目录记录 `.mipcm_audio_wifi_route` | 只删除本工具创建的该条路由和状态文件 |
+| 无线音频路由 | 在无线模式下按需创建 metric=1 的持久 Wi-Fi 本地子网路由，并在版本目录记录 `.mipcm_audio_wifi_route` | 切回 `--mode lan` 或还原补丁时只删除本工具有状态记录的路由和状态文件 |
 | 局域网互联修复 | 通过 `sc.exe` 将 `micont_service` 及未禁用的关联协同服务改为延迟启动并补齐依赖链，注册登录触发守护计划任务 `\MiPCM_ContinuityLogonGuard`，在安装根目录记录 `.mipcm_continuity_services`，并按序重启服务 | 卸载 `\MiPCM_ContinuityLogonGuard` 计划任务，按状态文件精确还原各服务原始启动类型与依赖，并移除状态文件 |
 | 设备伪装 | 向小米电脑管家版本目录部署 `msimg32.dll`，并写入 `HKCU\Software\SmartSharePatch\SpoofDevice` | 恢复或删除代理 DLL，并删除注册表值 |
 | 超级小爱 | 安装时临时部署、随后恢复安装包目录中的 `userenv.dll`；安装后向实际版本目录部署该 DLL | 根据 `.orig.bak` 恢复原文件，或删除本工具部署的 DLL |
