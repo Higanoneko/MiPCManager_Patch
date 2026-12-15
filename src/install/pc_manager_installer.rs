@@ -230,8 +230,25 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
             backup_existed,
             &temporary,
             temporary_existed,
+            None,
         ));
     }
+    let previous_spoof = match crate::patches::device::try_current_spoof_model() {
+        Ok(prev) => prev,
+        Err(error) => {
+            let reg_error = error.context("无法读取原有 SpoofDevice 注册表状态");
+            return Err(rollback_after_error(
+                reg_error,
+                &proxy,
+                previous_proxy.as_deref(),
+                &backup,
+                backup_existed,
+                &temporary,
+                temporary_existed,
+                None,
+            ));
+        }
+    };
     let default_model = crate::devicelist::default_code();
     if let Err(error) = crate::patches::device::ensure_spoof_model(default_model) {
         let reg_error = error.context("无法写入 SpoofDevice 伪装机型");
@@ -243,14 +260,30 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
             backup_existed,
             &temporary,
             temporary_existed,
+            Some(previous_spoof.as_deref()),
         ));
     }
 
-    let proxy = proxy
+    let proxy_canon = match proxy
         .canonicalize()
-        .with_context(|| format!("无法解析代理路径 {}", proxy.display()))?;
+        .with_context(|| format!("无法解析代理路径 {}", proxy.display()))
+    {
+        Ok(p) => p,
+        Err(err) => {
+            return Err(rollback_after_error(
+                err,
+                &proxy,
+                previous_proxy.as_deref(),
+                &backup,
+                backup_existed,
+                &temporary,
+                temporary_existed,
+                Some(previous_spoof.as_deref()),
+            ));
+        }
+    };
 
-    match launch_suspended_inject_and_patch(&installer, parent, &proxy) {
+    match launch_suspended_inject_and_patch(&installer, parent, &proxy_canon) {
         Ok(pid) => Ok(pid),
         Err(error) => {
             let launch_error =
@@ -263,6 +296,7 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
                 backup_existed,
                 &temporary,
                 temporary_existed,
+                Some(previous_spoof.as_deref()),
             ))
         }
     }
@@ -727,6 +761,7 @@ fn off_to_rva(sections: &[PeSection], off: usize) -> Option<u32> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rollback_after_error(
     error: anyhow::Error,
     proxy: &Path,
@@ -735,6 +770,7 @@ fn rollback_after_error(
     backup_existed: bool,
     temporary: &Path,
     temporary_existed: bool,
+    previous_spoof: Option<Option<&str>>,
 ) -> anyhow::Error {
     match rollback_proxy(
         proxy,
@@ -743,6 +779,7 @@ fn rollback_after_error(
         backup_existed,
         temporary,
         temporary_existed,
+        previous_spoof,
     ) {
         Ok(()) => error,
         Err(rollback_error) => error.context(format!(
@@ -759,19 +796,40 @@ fn rollback_proxy(
     backup_existed: bool,
     temporary: &Path,
     temporary_existed: bool,
+    previous_spoof: Option<Option<&str>>,
 ) -> Result<()> {
+    let mut errors = Vec::new();
+    if let Some(prev_spoof) = previous_spoof
+        && let Err(err) = crate::patches::device::restore_spoof_model(prev_spoof)
+    {
+        errors.push(format!("无法恢复 SpoofDevice 注册表状态：{err:#}"));
+    }
     if let Some(bytes) = previous {
-        fs::write(proxy, bytes).with_context(|| format!("无法恢复 {}", proxy.display()))?;
-    } else if proxy.exists() {
-        fs::remove_file(proxy).with_context(|| format!("无法移除 {}", proxy.display()))?;
+        if let Err(err) = fs::write(proxy, bytes) {
+            errors.push(format!("无法恢复 {}：{err}", proxy.display()));
+        }
+    } else if proxy.is_file()
+        && let Err(err) = fs::remove_file(proxy)
+    {
+        errors.push(format!("无法移除 {}：{err}", proxy.display()));
     }
-    if !backup_existed && backup.exists() {
-        fs::remove_file(backup).with_context(|| format!("无法移除 {}", backup.display()))?;
+    if !backup_existed
+        && backup.is_file()
+        && let Err(err) = fs::remove_file(backup)
+    {
+        errors.push(format!("无法移除 {}：{err}", backup.display()));
     }
-    if !temporary_existed && temporary.is_file() {
-        fs::remove_file(temporary).with_context(|| format!("无法移除 {}", temporary.display()))?;
+    if !temporary_existed
+        && temporary.is_file()
+        && let Err(err) = fs::remove_file(temporary)
+    {
+        errors.push(format!("无法移除 {}：{err}", temporary.display()));
     }
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", errors.join("；"))
+    }
 }
 
 fn patch_temporary_path(file: &Path) -> PathBuf {
@@ -1002,29 +1060,57 @@ mod tests {
         let dir = fixture_dir("deploy_rollback");
         let installer = dir.join("Broken_XiaomiPCManager_fixture.exe");
         let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
+        let backup = crate::install::backup_path(&proxy);
         let temporary = patch_temporary_path(&proxy);
         fs::write(&installer, b"not a Windows executable").unwrap();
         fs::write(&proxy, b"original proxy").unwrap();
+        // 让 backup 路径成为目录以真实触发 deploy_proxy 在准备阶段失败
+        fs::create_dir(&backup).unwrap();
         fs::create_dir(&temporary).unwrap();
 
         assert!(launch_installer(&installer).is_err());
 
         assert_eq!(fs::read(&proxy).unwrap(), b"original proxy");
-        assert!(!crate::install::backup_path(&proxy).exists());
+        assert!(backup.is_dir(), "预先存在的 backup 目录不应被移除");
         assert!(temporary.is_dir(), "预先存在的临时路径不应被删除");
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// 用本机真实小米互联安装包验证旁路点定位（可选）。
     #[test]
+    fn rollback_proxy_attempts_all_cleanup_steps_and_aggregates_errors() {
+        let dir = fixture_dir("rollback_all_steps");
+        let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
+        let backup = crate::install::backup_path(&proxy);
+        let temporary = patch_temporary_path(&proxy);
+        // 让 proxy 写入失败（它是目录），但 backup 与 temporary 仍必须继续被清理。
+        fs::create_dir(&proxy).unwrap();
+        fs::write(&backup, b"stale-bak").unwrap();
+        fs::write(&temporary, b"stale-tmp").unwrap();
+
+        let err = rollback_proxy(
+            &proxy,
+            Some(b"previous-bytes"),
+            &backup,
+            false,
+            &temporary,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains(&proxy.display().to_string()));
+        assert!(!backup.exists(), "即使 proxy 恢复失败也应继续清理 backup");
+        assert!(!temporary.exists(), "即使 proxy 恢复失败也应继续清理 temporary");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 用本机真实小米互联安装包验证旁路点定位（可选，需显式设置环境变量）。
+    #[test]
+    #[ignore = "requires MIPCM_PCC_INSTALLER_FIXTURE pointing to the real installer"]
     fn locates_match_product_in_real_pc_continuity_installer() {
-        let path = PathBuf::from(
-            r"C:\Users\32099\Documents\小米互联PC\小米互联最新版本_1.1.2.36_d887cad6.exe",
-        );
-        if !path.is_file() {
-            eprintln!("skip: installer fixture not present");
-            return;
-        }
+        let path = std::env::var_os("MIPCM_PCC_INSTALLER_FIXTURE")
+            .map(PathBuf::from)
+            .expect("MIPCM_PCC_INSTALLER_FIXTURE must point to the installer");
         let pe = fs::read(&path).unwrap();
         let rvas = find_match_product_patch_rvas(&pe).expect("应能定位旁路点");
         // 1.1.2.36：Preload / Match / WinVersionMatch

@@ -25,12 +25,30 @@ pub fn apply(version_dir: &Path, model: &str) -> Result<()> {
     Ok(())
 }
 
+/// 读取当前伪装机型注册表值。
+pub fn current_spoof_model() -> Option<String> {
+    read_registry()
+}
+
+/// 读取当前伪装机型注册表值（区分不存在与读取失败）。
+pub fn try_current_spoof_model() -> Result<Option<String>> {
+    infra::registry::try_get_hkcu_string(REG_SUBKEY, REG_VALUE)
+}
+
 /// 仅写入伪装机型注册表（安装包启动前用于绕过「暂不支持本设备」）。
 pub fn ensure_spoof_model(model: &str) -> Result<()> {
     if model.trim().is_empty() {
         bail!("机型代号不能为空");
     }
     set_registry(model.trim())
+}
+
+/// 恢复伪装机型注册表到指定历史状态（`Some(model)` 写回，`None` 删除）。
+pub fn restore_spoof_model(previous: Option<&str>) -> Result<()> {
+    match previous {
+        Some(model) => set_registry(model),
+        None => remove_registry(),
+    }
 }
 
 /// 将内嵌代理 DLL 释放到指定目录，必要时备份已有文件。
