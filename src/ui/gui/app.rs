@@ -95,18 +95,25 @@ fn show_installers(app: &AppWindow, candidates: Vec<ops::InstallerCandidate>) {
     };
     app.set_manager_packages(model(&managers));
     app.set_xiaoai_packages(model(&agents));
+    let selected = |items: &[ops::InstallerCandidate], input: SharedString| {
+        items
+            .iter()
+            .position(|entry| entry.path == std::path::Path::new(input.as_str()))
+            .map_or(0, |index| (index + 1) as i32)
+    };
+    app.set_manager_choice(selected(&managers, app.get_path_input()));
+    app.set_xiaoai_choice(selected(&agents, app.get_xiaoai_path_input()));
     let weak = app.as_weak();
     app.on_pick_package(move |xiaoai, index| {
         let group = if xiaoai { &agents } else { &managers };
-        let Some(entry) = usize::try_from(index)
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| group.get(i))
-        else {
-            return;
-        };
         let app = weak.unwrap();
-        let path = entry.path.display().to_string().into();
+        let path = match index {
+            0 => SharedString::default(),
+            n if n > 0 && (n as usize) <= group.len() => {
+                group[n as usize - 1].path.display().to_string().into()
+            }
+            _ => return,
+        };
         if xiaoai {
             app.set_xiaoai_path_input(path);
         } else {
@@ -371,6 +378,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 .pick_file()
             {
                 let app = app_weak.unwrap();
+                app.set_manager_choice(0);
                 app.set_path_input(path.display().to_string().into());
             }
         }
@@ -410,6 +418,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 .pick_file()
             {
                 let app = app_weak.unwrap();
+                app.set_xiaoai_choice(0);
                 app.set_xiaoai_path_input(path.display().to_string().into());
             }
         }

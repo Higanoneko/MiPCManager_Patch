@@ -135,7 +135,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             r"D:\Test\vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe"
         );
         assert!(!app.get_busy());
-        app.set_confirm_desc(format!("将卸载小米电脑管家\n\n版本目录：D:\\{}\\6.0.2.47\n包含主程序、AIService 和 MiService\n将清理相关服务和临时文件。\n\n此操作不可逆！", "Long-folder-name\\".repeat(10)).into());
+        app.set_confirm_desc(format!("将卸载小米电脑管家\n\n版本目录：D:\\{}\\6.0.2.47\n包含主程序、AIService 和 MiService\n将清理相关服务、临时文件和本工具为该安装创建的登录检查。\n\n此操作不可逆！", "Long-folder-name\\".repeat(10)).into());
         app.set_show_confirm(true);
         snapshot(&app, &format!("confirm-{name}"));
         app.invoke_cancel_uninstall();
@@ -186,6 +186,9 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         );
         assert!(app.get_continuity_available());
         assert!(!app.get_full_features());
+        assert!(!app.get_xiaoai_available());
+        app.set_path_input("".into());
+        app.set_xiaoai_path_input("".into());
         snapshot(&app, &format!("standalone-{name}"));
         show_status(&app, ops::InstallationStatus::default());
         assert!(!app.get_continuity_available());
@@ -193,6 +196,54 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert_eq!(app.get_last_error(), i18n::tr("region.invalid", lang));
         assert!(!app.get_busy());
         app.hide().unwrap();
+    }
+
+    // 不绑定任何安装操作，直接通过下拉控件的键盘路径选择第二个文件。
+    #[cfg(debug_assertions)]
+    {
+        let chooser = AppWindow::new().unwrap();
+        chooser.on_tr(|key| i18n::tr(&key, i18n::Lang::Zh).into());
+        chooser
+            .window()
+            .set_size(slint::LogicalSize::new(1280., 800.));
+        show_installers(
+            &chooser,
+            [
+                "XiaoaiAgent_Setup.exe",
+                "vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe",
+            ]
+            .map(|path| ops::InstallerCandidate {
+                family: ops::InstallerFamily::Xiaoai,
+                path: path.into(),
+            })
+            .into(),
+        );
+        chooser.show().unwrap();
+        snapshot(&chooser, "installer-chooser");
+        let combo = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+            &chooser,
+            i18n::tr("install.xiaoai.title", i18n::Lang::Zh),
+        )
+        .find(|item| item.accessible_expandable() == Some(true))
+        .expect("小爱候选下拉框不可用");
+        combo.invoke_accessible_expand_action();
+        for expected in [
+            "XiaoaiAgent_Setup.exe",
+            "vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe",
+        ] {
+            let key = slint::platform::Key::DownArrow;
+            chooser
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            chooser
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            assert_eq!(chooser.get_xiaoai_path_input(), expected);
+        }
+        assert_eq!(chooser.get_xiaoai_choice(), 2);
+        assert!(chooser.get_path_input().is_empty());
+        assert!(!chooser.get_busy());
+        chooser.hide().unwrap();
     }
 
     // 取消或重复发出确认信号时，未持有计划的回调不能启动工作线程。

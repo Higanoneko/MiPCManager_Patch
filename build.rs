@@ -10,7 +10,10 @@ fn main() {
     {
         println!("cargo:rerun-if-env-changed=MIPCM_SKIP_GUI_MANIFEST");
         println!("cargo:rerun-if-changed=src/ui/app.slint");
-        slint_build::compile("src/ui/app.slint").unwrap();
+        // 调试构建保留可访问性测试所需的控件信息，发布版不携带调试元数据。
+        let config = slint_build::CompilerConfiguration::new()
+            .with_debug_info(std::env::var("PROFILE").as_deref() != Ok("release"));
+        slint_build::compile_with_config("src/ui/app.slint", config).unwrap();
     }
 
     // Cargo also builds the binaries as test harnesses during `cargo test`; embedding a

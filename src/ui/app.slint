@@ -41,6 +41,8 @@ export component AppWindow inherits Window {
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
     in-out property <string> url-input;
+    in-out property <int> manager-choice: 0;
+    in-out property <int> xiaoai-choice: 0;
     in property <[string]> manager-packages;
     in property <[string]> xiaoai-packages;
     callback pick-package(bool, int);
@@ -150,7 +152,7 @@ export component AppWindow inherits Window {
                             preferred-height: 296px;
                         }
 
-                        if !root.full-features: Text {
+                        if !root.full-features && !root.continuity-available: Text {
                             text: root.tr("gui.warn.no_full");
                             wrap: word-wrap;
                         }
@@ -440,7 +442,7 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            HorizontalLayout {
+                            if root.full-features: HorizontalLayout {
                                 spacing: 7px;
                                 Text {
                                     text: root.tr("patch.hotkey");
@@ -470,7 +472,7 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            HorizontalLayout {
+                            if root.full-features: HorizontalLayout {
                                 spacing: 7px;
                                 Text {
                                     text: root.tr("patch.audio");
@@ -509,7 +511,7 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            HorizontalLayout {
+                            if root.xiaoai-available: HorizontalLayout {
                                 spacing: 7px;
                                 Text {
                                     text: root.tr("patch.xiaoai");
@@ -578,9 +580,10 @@ export component AppWindow inherits Window {
                             if root.manager-packages.length > 1: ComboBox {
                                 enabled: !root.busy;
                                 model: root.manager-packages;
+                                current-index <=> root.manager-choice;
+                                accessible-label: root.tr("install.title");
                                 selected(_) => {
                                     root.pick-package(false, self.current-index);
-                                    self.current-index = 0;
                                 }
                             }
 
@@ -589,6 +592,7 @@ export component AppWindow inherits Window {
                                 LineEdit {
                                     enabled: !root.busy;
                                     text <=> root.path-input;
+                                    edited => { root.manager-choice = 0; }
                                     placeholder-text: root.tr("install.file.placeholder");
                                 }
 
@@ -652,9 +656,10 @@ export component AppWindow inherits Window {
                             if root.xiaoai-packages.length > 1: ComboBox {
                                 enabled: !root.busy;
                                 model: root.xiaoai-packages;
+                                current-index <=> root.xiaoai-choice;
+                                accessible-label: root.tr("install.xiaoai.title");
                                 selected(_) => {
                                     root.pick-package(true, self.current-index);
-                                    self.current-index = 0;
                                 }
                             }
 
@@ -663,6 +668,7 @@ export component AppWindow inherits Window {
                                 LineEdit {
                                     enabled: !root.busy;
                                     text <=> root.xiaoai-path-input;
+                                    edited => { root.xiaoai-choice = 0; }
                                     placeholder-text: root.tr("install.file.placeholder");
                                 }
 

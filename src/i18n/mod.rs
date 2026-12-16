@@ -490,7 +490,7 @@ tr_table!(tr_en, {
     "install.local.choose" => "Choose an installer beside this tool…",
     "install.local.empty" => "No installer found. Add an installer beside this tool and press R.",
     "install.xiaoai.title" => "Install Super XiaoAI",
-    "install.xiaoai.note" => "Recognized installers are patched after exit. Verify the installation and restart Windows.",
+    "install.xiaoai.note" => "When a recognized installer exits, the tool patches Super XiaoAI. Verify the result and restart Windows.",
     "install.download.placeholder" => "HTTP(S) download URL…",
     "install.file.placeholder" => "Choose local .exe installer…",
     "install.download.and.install" => "Download & Install",
