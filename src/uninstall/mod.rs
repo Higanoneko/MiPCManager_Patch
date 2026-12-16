@@ -211,12 +211,21 @@ where
     Ok(false)
 }
 
+fn directory_exists(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => bail!("目标不是普通目录，已保留：{}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("无法访问目录 {}", path.display())),
+    }
+}
+
 /// 递归删除目录（若存在）。返回 `Ok(true)` 表示已删除，`Ok(false)` 表示不存在。
 ///
 /// 在卸载流程中，子产品卸载程序可能异步释放文件句柄，因此在移除目录失败时
 /// 会重试一次（等待 1 秒后），以规避文件锁冲突。
 pub fn remove_dir_if_exists(path: &Path) -> Result<bool> {
-    if !path.exists() {
+    if !directory_exists(path)? {
         return Ok(false);
     }
     if std::fs::remove_dir_all(path).is_ok() {
@@ -230,7 +239,7 @@ pub fn remove_dir_if_exists(path: &Path) -> Result<bool> {
 
 /// 仅在目录为空时删除该目录；若包含任何其它文件或子目录，保留原目录并返回 `Ok(false)`。
 pub fn remove_empty_dir_if_exists(path: &Path) -> Result<bool> {
-    if !path.is_dir() {
+    if !directory_exists(path)? {
         return Ok(false);
     }
     match std::fs::remove_dir(path) {
@@ -430,26 +439,64 @@ impl Cleanup {
             Product::Manager => MIPC_MANAGER_CORE_SERVICES,
             Product::Continuity => PC_CONTINUITY_SERVICES,
         });
-        let mut failures = Vec::new();
+        let mut report = CleanupReport {
+            log,
+            failures: Vec::new(),
+        };
         for name in services {
-            match host.remove_service(name) {
-                Ok(true) => log.push(format!("    ✓ 已删除服务：{name}")),
-                Ok(false) => {}
-                Err(e) => {
-                    let msg = format!("删除服务 {name} 失败：{e}");
-                    log.push(format!("    ⚠ {msg}"));
-                    failures.push(msg);
-                }
-            }
+            report.record(format!("服务 {name}"), host.remove_service(name));
         }
-
         host.sleep_post_uninstall();
-        log.push("  正在清理文件…".into());
-        self.cleanup_directories(log, host);
-        if !failures.is_empty() {
-            bail!("卸载后部分服务清理失败：\n{}", failures.join("\n"));
+        report.log.push("  正在清理文件…".into());
+        self.cleanup_directories(&mut report, host);
+        if !report.failures.is_empty() {
+            bail!(
+                "主程序已卸载，以下项目清理失败：\n{}",
+                report.failures.join("\n")
+            );
         }
         Ok(())
+    }
+}
+
+/// 继续处理彼此独立的残留项，最后一起给出失败原因。
+struct CleanupReport<'a> {
+    log: &'a mut Vec<String>,
+    failures: Vec<String>,
+}
+
+impl CleanupReport<'_> {
+    fn record(&mut self, label: String, result: Result<bool>) {
+        match result {
+            Ok(true) => self.log.push(format!("    ✓ 已删除{label}")),
+            Ok(false) => {}
+            Err(e) => self.failures.push(format!("{label}：{e:#}")),
+        }
+    }
+
+    fn remove_child(&mut self, path: &Path) {
+        self.record(
+            format!("目录 {}", path.display()),
+            remove_dir_if_exists(path),
+        );
+    }
+
+    fn remove_children(&mut self, path: &Path, names: &[&str]) {
+        match directory_exists(path) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                self.failures.push(format!("{e:#}"));
+                return;
+            }
+        }
+        for name in names {
+            self.remove_child(&path.join(name));
+        }
+        self.record(
+            format!("空目录 {}", path.display()),
+            remove_empty_dir_if_exists(path),
+        );
     }
 }
 
@@ -460,9 +507,16 @@ fn uninstall_sub_product(
     label: &str,
     host: &dyn UninstallHost,
 ) -> SubUninstallOutcome {
-    if !root.is_dir() {
-        log.push(format!("  - {label} 未安装，跳过"));
-        return SubUninstallOutcome::NotInstalled;
+    match directory_exists(root) {
+        Ok(true) => {}
+        Ok(false) => {
+            log.push(format!("  - {label} 未安装，跳过"));
+            return SubUninstallOutcome::NotInstalled;
+        }
+        Err(e) => {
+            log.push(format!("    ⚠ 无法检查 {label}，已保留其服务和数据：{e:#}"));
+            return SubUninstallOutcome::Aborted;
+        }
     }
     match crate::install::latest_version_dir(root) {
         Ok(version) => {
@@ -499,89 +553,33 @@ fn uninstall_sub_product(
 
 impl Cleanup {
     /// 仅清理所属子目录，保留其它小米产品的文件。
-    fn cleanup_directories(&self, log: &mut Vec<String>, host: &dyn UninstallHost) {
-        self.cleanup_program_data(&host.program_data_mi_dir(), log);
-
-        if let Some(localappdata) = host.local_appdata_dir() {
-            let timi_temp = localappdata.join("Temp").join("Timi Personal Computing");
-
-            let mut subdirs: Vec<&str> = Vec::new();
-            if self.product == Product::Manager {
-                subdirs.push("XiaomiPCManagerTMPX");
-                if self.ai {
-                    subdirs.push("AIServiceTMPX");
-                }
-                if self.mi {
-                    subdirs.push("MiServiceTMPX");
-                }
-            } else {
-                subdirs.extend_from_slice(&["PcContinuityTMPX", "HyperConnectTMPX"]);
-            }
-
-            for sub in subdirs {
-                let dir = timi_temp.join(sub);
-                match remove_dir_if_exists(&dir) {
-                    Ok(true) => log.push(format!("    ✓ 已删除 {}", dir.display())),
-                    Ok(false) => {}
-                    Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", dir.display())),
-                }
-            }
-
-            // 仅当父目录为空时移除，防止误删其它产品或组件临时目录。
-            match remove_empty_dir_if_exists(&timi_temp) {
-                Ok(true) => log.push(format!("    ✓ 已删除空目录 {}", timi_temp.display())),
-                Ok(false) => {}
-                Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", timi_temp.display())),
-            }
-
-            // 新版 HyperConnect 的更新器缓存目录（Electron app-update）。
-            if self.product == Product::Continuity {
-                let updater_cache = localappdata.join("miclaw-updater");
-                match remove_dir_if_exists(&updater_cache) {
-                    Ok(true) => log.push(format!("    ✓ 已删除 {}", updater_cache.display())),
-                    Ok(false) => {}
-                    Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", updater_cache.display())),
-                }
-            }
-        }
-    }
-
-    fn cleanup_program_data(&self, program_data_mi: &Path, log: &mut Vec<String>) {
-        if !program_data_mi.is_dir() {
-            return;
-        }
-
-        let mut targets: Vec<&str> = if self.product == Product::Manager {
-            MANAGER_PROGRAM_DATA_SUBDIRS.to_vec()
-        } else {
-            CONTINUITY_PROGRAM_DATA_SUBDIRS.to_vec()
+    fn cleanup_directories(&self, report: &mut CleanupReport<'_>, host: &dyn UninstallHost) {
+        let data_root = host.program_data_mi_dir();
+        let mut data = match self.product {
+            Product::Manager => MANAGER_PROGRAM_DATA_SUBDIRS.to_vec(),
+            Product::Continuity => CONTINUITY_PROGRAM_DATA_SUBDIRS.to_vec(),
+        };
+        let mut temp = match self.product {
+            Product::Manager => vec!["XiaomiPCManagerTMPX"],
+            Product::Continuity => vec!["PcContinuityTMPX", "HyperConnectTMPX"],
         };
         if self.ai {
-            targets.push("AIService");
+            data.push("AIService");
+            temp.push("AIServiceTMPX");
         }
         if self.mi {
-            targets.push("MiService");
+            data.push("MiService");
+            temp.push("MiServiceTMPX");
         }
 
-        for sub in targets {
-            let dir = program_data_mi.join(sub);
-            match remove_dir_if_exists(&dir) {
-                Ok(true) => log.push(format!("    ✓ 已删除 {}", dir.display())),
-                Ok(false) => {}
-                Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", dir.display())),
+        report.remove_children(&data_root, &data);
+
+        if let Some(local) = host.local_appdata_dir() {
+            let temp_root = local.join("Temp").join("Timi Personal Computing");
+            report.remove_children(&temp_root, &temp);
+            if self.product == Product::Continuity {
+                report.remove_child(&local.join("miclaw-updater"));
             }
-        }
-
-        match remove_empty_dir_if_exists(program_data_mi) {
-            Ok(true) => log.push(format!("    ✓ 已删除空目录 {}", program_data_mi.display())),
-            Ok(false) => log.push(format!(
-                "    • {} 仍包含其他小米组件数据，已保留",
-                program_data_mi.display()
-            )),
-            Err(e) => log.push(format!(
-                "    ⚠ 清理 {} 失败：{e}",
-                program_data_mi.display()
-            )),
         }
     }
 }

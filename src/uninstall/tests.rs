@@ -342,3 +342,62 @@ fn confirmation_expires_if_the_product_folder_or_version_changes() {
     fs::remove_file(manager.join("6.0.2.47/uninstall.exe")).unwrap();
     assert!(prepare().unwrap_err().to_string().contains("uninstall.exe"));
 }
+
+#[test]
+fn file_cleanup_errors_are_reported_even_after_main_uninstall_succeeds() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("PcContinuity");
+    let version = root.join("2.0.0.1");
+    let host = MockUninstallHost {
+        program_data_mi: temp.path().join("ProgramData"),
+        local_appdata: temp.path().join("LocalAppData"),
+        main_removed: true,
+        main_exit_err: false,
+        removed_services: RefCell::new(Vec::new()),
+    };
+    fs::create_dir_all(&version).unwrap();
+    fs::write(version.join("uninstall.exe"), b"fixture").unwrap();
+    fs::create_dir_all(host.program_data_mi.join("PcContinuity")).unwrap();
+    let unexpected_file = host.program_data_mi.join("Lyra");
+    fs::write(&unexpected_file, b"keep").unwrap();
+    let err = UninstallPlan::from_roots(None, Some(&root))
+        .unwrap()
+        .execute_with(&temp.path().join("ai"), &temp.path().join("mi"), &host)
+        .unwrap_err();
+    assert!(err.to_string().contains("主程序已卸载"));
+    assert!(err.to_string().contains("Lyra"));
+    assert_eq!(fs::read(unexpected_file).unwrap(), b"keep");
+    assert!(!host.program_data_mi.join("PcContinuity").exists());
+}
+
+#[test]
+fn unreadable_component_layout_preserves_its_service_and_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("XiaomiPCManager");
+    let version = root.join("6.0.0.39");
+    let host = MockUninstallHost {
+        program_data_mi: temp.path().join("ProgramData"),
+        local_appdata: temp.path().join("LocalAppData"),
+        main_removed: true,
+        main_exit_err: false,
+        removed_services: RefCell::new(Vec::new()),
+    };
+    let ai = temp.path().join("AIService");
+    fs::create_dir_all(&version).unwrap();
+    fs::write(version.join("uninstall.exe"), b"fixture").unwrap();
+    fs::write(&ai, b"unexpected").unwrap();
+    fs::create_dir_all(host.program_data_mi.join("AIService")).unwrap();
+    let log = UninstallPlan::from_roots(Some(&root), None)
+        .unwrap()
+        .execute_with(&ai, &temp.path().join("mi"), &host)
+        .unwrap();
+    assert!(log.iter().any(|line| line.contains("已保留其服务和数据")));
+    assert!(host.program_data_mi.join("AIService").is_dir());
+    assert!(
+        !host
+            .removed_services
+            .borrow()
+            .iter()
+            .any(|name| name == "AIService")
+    );
+}
