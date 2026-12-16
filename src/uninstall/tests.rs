@@ -64,6 +64,53 @@ fn uninstaller_aborts_on_nonzero_exit_while_exe_remains() {
 }
 
 #[test]
+fn manager_uninstall_uses_the_registered_version_even_with_a_newer_leftover() {
+    use crate::infra::registry::{Batch, Hive, Value};
+    let root = tempfile::tempdir().unwrap();
+    let manager = root.path().join("XiaomiPCManager");
+    let active = manager.join("6.0.0.39");
+    let leftover = manager.join("6.0.2.30");
+    for version in [&active, &leftover] {
+        fs::create_dir_all(version).unwrap();
+        fs::write(version.join("XiaomiPCManager.dll"), b"stub").unwrap();
+        fs::write(version.join("uninstall.exe"), b"stub").unwrap();
+    }
+    let mut registry = Batch::default();
+    registry.stage(
+        Value {
+            hive: Hive::Machine,
+            key: r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\XiaomiPCManager",
+            name: "UninstallString",
+        },
+        None,
+        Some(format!("\"{}\" /S", active.join("uninstall.exe").display())),
+    );
+    registry.commit_with(|| Ok(())).unwrap();
+    assert_eq!(
+        crate::install::manager_version_dir(&manager).unwrap(),
+        active
+    );
+
+    let host = MockUninstallHost {
+        program_data_mi: root.path().join("ProgramData"),
+        local_appdata: root.path().join("LocalAppData"),
+        main_removed: false,
+        main_exit_err: false,
+        removed_services: RefCell::new(Vec::new()),
+    };
+    let error = uninstall_xiaomi_pc_manager_with(
+        &manager,
+        &root.path().join("AIService"),
+        &root.path().join("MiService"),
+        &mut Vec::new(),
+        &host,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("6.0.0.39"), "{error:#}");
+    assert!(host.removed_services.borrow().is_empty());
+}
+
+#[test]
 fn aborted_main_uninstaller_does_not_delete_services_or_data() {
     let root = fixture_dir("cancel_cleanup");
     let install_root = root.join("XiaomiPCManager");

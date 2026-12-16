@@ -314,7 +314,8 @@ fn uninstall_xiaomi_pc_manager_with(
     log.push(format!("开始卸载小米电脑管家：{}", root.display()));
 
     // 1. 找到版本目录并运行 uninstall.exe；若未确认完成或用户取消，立即中止，绝不破坏任何数据。
-    let version = crate::install::latest_version_dir(root)?;
+    // 与状态和补丁入口保持一致，避免选中升级后遗留的未注册版本。
+    let version = crate::install::manager_version_dir(root)?;
     let uninstall_exe = version.join("uninstall.exe");
     log.push(format!("  正在运行卸载程序：{}", uninstall_exe.display()));
     let removed = host.run_uninstaller(&uninstall_exe)?;
