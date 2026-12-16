@@ -50,13 +50,19 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 ### 控制中心功能解锁
 
-[控制中心模块](src/patches/control_center/mod.rs) 使用 [PE 解析器](src/infra/pe.rs) 和 [.NET 元数据模块](src/infra/dotnet.rs) 读取 PE32、PE32+ 纯 IL 程序集。它检查唯一的 `DeviceModelConfig` 类型，选择签名为 `static bool Is*Supported(string)` 的支持判断方法，并把可识别的方法体等长改为返回真。没有硬编码具体方法数或固定偏移。
+[控制中心模块](src/patches/control_center/mod.rs) 使用 [PE 解析器](src/infra/pe.rs) 和 [.NET 元数据模块](src/infra/dotnet.rs) 读取 PE32、PE32+ 纯 IL 程序集。它检查唯一的 `DeviceModelConfig` 类型，选择签名为 `static bool Is*Supported(string)` 的支持判断方法。已知的驱动管理、固件更新和性能调整方法保留原有判断，其他可识别的方法体等长改为返回真。方法数和偏移均从当前文件解析。
 
 遇到异常处理段、未知签名、非目标方法共享的方法体等情形时，输出跳过原因。重复目标类型、无可用方法、ReadyToRun 等不兼容输入不写回。`status` 汇总显示判断项名称和状态，`control-center status` 同时给出方法名和跳过原因。实际功能仍受硬件、驱动、依赖组件及服务状态影响。
 
 6.0.2.47 的只读检查识别出触控板安装引导、人像居中、AI 降噪、智能跟踪拾音、字幕转录、NFC 分享和控制中心智能跟踪入口这 7 个判断项。智能跟踪的两个判断分别涉及功能和入口。[名称映射](src/ops/control_center.rs) 只用于显示，未知名称保留原方法名。判断项的数目随版本变化，不能直接推算可用功能数。
 
 6.0 的「功能解锁」不使用旧机型表、`SpoofDevice` 或旧设备代理。旧版本残留的文件只有与本工具内置代理内容相符时才显示独立还原选项。应用控制中心补丁不会连带更新互联地区。
+
+### 设置页功能入口
+
+[设置规则](src/patches/control_center/settings/rules.rs)核对页面、读写接口和唯一的机型表达式。6.0.2.47 识别到 9 组共 14 处入口条件。[完整扫描记录](docs/SettingsFeatures.md)列出了每一组的实际调用和仍保留的判断。文件服务由用户手动开启，驱动、固件、性能调节仍随设备显示。
+
+三端调用 `control-center` 的同一份计划，先预检 `XiaomiPCManager.dll` 和设置页 `main.js`，再通过 `PatchOp` 提交文件事务。已有七项 DLL 补丁时可以增量应用设置页。设置页有原始备份和可逆标记，支持先后叠加鼠标快捷键。某组不完整时跳过该组，备份不匹配或补丁标记损坏时停止并报告。
 
 ### 互联地区
 
@@ -110,6 +116,12 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 两块网卡在同一子网时，发现设备和建立媒体会话可能选中不同接口。[路由模块](src/patches/audio/route.rs) 只针对 Wi-Fi 本地前缀，不替换默认路由，不接管用户已有的路由。记录写入失败时尝试撤销新建路由。即使首次选择的模式与文件当前状态一致，工具也会保存两份原件，方便以后连同路由一起还原。
 
+## MiDropExt
+
+[扩展工程](midrop/README.md)为 Windows 11 x64 提供文件、文件夹右键命令和 `StorageItems` 分享目标。它和 CLI、GUI 分开构建，最后作为内嵌资源一起交付。[客户端探测](src/patches/midrop/client.rs)区分旧机型的目录、独立互联和 6.0 的 `MiSmartShare` 组件。程序按用户选择发起一次分享，不运行常驻服务。
+
+[部署层](src/patches/midrop/deploy.rs)通过 [Windows 包管理接口](src/infra/appx.rs)只管理当前用户已知名称和发布者的扩展。正式包交给 Windows 检查签名，开发版在独立目录注册清单，撤销前核对身份和路径，撤销后核对文件摘要。旧版 MiDrop Ext 和小米自带的原生菜单都不归该撤销操作管理。
+
 ## 安装与卸载
 
 [产品操作](src/ops/product.rs) 处理安装来源、安装目录共存检查和结果提示。安装包发现与安装策略分开处理。[候选扫描](src/install/installers.rs) 只查看同目录下的普通 `.exe` 文件，跳过工具本身，按文件名忽略大小写排序。管家和小爱分别匹配 `XiaomiPCManager` 与 `XiaoaiAgent` 子串。手选路径单独验证，不限制渠道和版本命名。
@@ -120,16 +132,16 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 ## 构建与测试
 
-Windows 上使用支持 Rust 2024 的稳定版工具链和 MSVC 构建工具。完整版测试会用 Windows .NET Framework 的 `csc.exe` 在临时目录编译测试程序集。产物位于 `target\release`。只构建 CLI 时无需编译 Slint 界面。
+Windows 上使用支持 Rust 2024 的稳定版工具链和 MSVC 构建工具。完整内嵌构建还需要 Windows 11 SDK 中的 MakeAppx。测试使用 Windows .NET Framework 的 `csc.exe` 在临时目录编译测试程序集。产物位于 `target\release`。只构建 CLI 时无需编译 Slint 界面。
 
 ```powershell
 cargo fmt --all -- --check
 cargo check --locked --lib --bin MiPCM_CLI --bin MiPCM_GUI
 cargo check --locked --no-default-features --features cli --bin MiPCM_CLI
 cargo check --locked --no-default-features --features gui --bin MiPCM_GUI
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked --release --bin MiPCM_CLI --bin MiPCM_GUI
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+.\midrop\Build.ps1
 ```
 
 - [控制中心集成测试](tests/control_center.rs) 从 [C# 样本](tests/fixtures/ControlCenter.cs) 生成 AnyCPU 和 x64 程序集。分别模拟含 6 项和 7 项判断的版本，检查跳过不兼容方法、重复应用、备份冲突和精确还原。样本中的方法数不是对厂商版本的假设。CLI 测试使用临时目录、`--no-kill` 和地区命令的 `--no-registry`。
@@ -138,9 +150,13 @@ cargo build --locked --release --bin MiPCM_CLI --bin MiPCM_GUI
 - [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MiPCM_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
 - 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。
 
-6.0.2.47 本地检查限于读取控制中心判断项和确认地区特征，未向实际安装写入补丁。6.0.0.39 的实机结果和 6.0.2.30 的离线记录来自 Gosoki 上游。Rust 版本实机验收仍需分别检查控制中心入口、驱动功能、剪贴板双向传输、服务运行状态及还原后的文件。
+直接运行 `cargo build` 可以单独开发前端，未提供内嵌资源的构建只提供扩展状态和还原。运行 [Build.ps1](midrop/Build.ps1) 构建带扩展的两个独立程序。签名 MSIX 和开发注册的区别见[扩展说明](midrop/README.md)。
+
+6.0.2.47 已用临时副本验证控制中心、设置页、鼠标快捷键的组合及还原。额外测试通过 `MIPCM_SETTINGS_FIXTURE` 指定版本目录、`MIPCM_HOTKEY_FIXTURE` 指定 `main.js`。合成行为测试需要 Node.js。实机验收仍需分别检查设置开关、文件传输、剪贴板双向传输、服务运行状态及还原效果。6.0.0.39 的实机结果和 6.0.2.30 的离线记录来自 Gosoki 上游。
 
 ## 致谢
+
+- [cnbluefire 的 MiDropShellExtForWindows11 及其 Fork](https://github.com/Higanoneko/MiDropShellExtForWindows11/tree/efa8195f3978ce969ed047ddd2a809273c63f15e)提供了旧版小米互传的兼容思路及消息格式。相关说明和 MIT 许可见 [NOTICE](midrop/NOTICE.txt)。
 
 - Coolapk @Na1veMagic 提供了地区伪装的实现思路。
 - @ChsBuffer 提供了设备伪装使用的 `msimg32.dll`。
