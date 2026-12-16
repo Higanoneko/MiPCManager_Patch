@@ -111,25 +111,29 @@ fn is_installer_filename(name: &str) -> bool {
 
 /// 只有明确识别的旧版管家、独立互联才继续使用旧流程。版本未知时普通启动。
 pub(crate) fn legacy_installer(installer: &Path) -> bool {
-    if classify_installer(installer) == InstallerKind::PcContinuity {
-        return true;
-    }
     let name = installer
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    let versions = name
-        .split(|ch: char| !ch.is_ascii_digit() && ch != '.')
-        .filter_map(super::parse_version)
-        .filter(|parts| parts.len() >= 3);
-    let mut legacy = false;
-    for version in versions {
-        if version[0] >= 6 {
-            return false;
-        }
-        legacy |= (1..=5).contains(&version[0]);
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let continuity = classify_installer(installer) == InstallerKind::PcContinuity;
+    let Some((prefix, suffix)) = name.split_once("xiaomipcmanager") else {
+        return continuity;
+    };
+    if continuity {
+        return false;
     }
-    legacy
+    // 只接受产品名之后的单个明确旧版本。混合版本或 6.0 等不完整版本均普通启动。
+    fn versions(name: &str) -> impl Iterator<Item = Vec<u64>> + '_ {
+        name.split(|ch: char| !ch.is_ascii_digit() && ch != '.')
+            .filter_map(super::parse_version)
+            .filter(|parts| parts.len() >= 2)
+    }
+    if versions(prefix).any(|v| v[0] >= 6) {
+        return false;
+    }
+    let mut versions = versions(suffix);
+    matches!(versions.next().as_deref(), Some([1..=5, _, _, ..])) && versions.next().is_none()
 }
 
 /// 在安装包同目录释放内嵌 `msimg32.dll`。
@@ -1163,8 +1167,15 @@ mod tests {
         for name in [
             "PC_XiaomiPCManager_stable_6.0.2.30_abc.exe",
             "XiaomiPCManagerInstaller.exe",
+            "unknown_5.8.0.74.exe",
+            "PC_5.8.0.74_XiaomiPCManager_stable.exe",
+            "PC_XiaomiPCManager_6.0_5.8.0.74.exe",
+            "HyperConnect_XiaomiPCManager_6.0.0.39.exe",
+            "PC_XiaomiPCManager_5.8.0.74_or_6.0.2.30.exe",
+            "6.0.0.39_XiaomiPCManager_5.8.0.74.exe",
         ] {
             let installer = dir.path().join(name);
+            assert!(!legacy_installer(&installer), "{name}");
             fs::write(&installer, b"not an installer").unwrap();
             assert!(prepare_installer(&installer).is_err());
             assert!(!dir.path().join("msimg32.dll").exists());

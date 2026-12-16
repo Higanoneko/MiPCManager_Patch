@@ -171,11 +171,16 @@ fn v6_rejects_legacy_devices_before_writing_anything() {
     let root = tempfile::tempdir().unwrap();
     let version = root.path().join("6.0.0.39");
     let component = version.join(install::MISMART_SHARE_REL);
-    fs::create_dir_all(&component).unwrap();
-    for dir in [&version, &component] {
+    let nested = component.join("bin");
+    fs::create_dir_all(&nested).unwrap();
+    for dir in [root.path(), &version, &component, &nested] {
+        assert!(!device::supported(dir), "{}", dir.display());
         let err = apply_device("TM2430", Some(dir.to_owned()), true).unwrap_err();
         assert!(format!("{err:#}").contains("control-center"));
         assert!(!dir.join(device::PROXY_DLL_NAME).exists());
         assert_eq!(device::try_current_spoof_model().unwrap(), None);
     }
+    let legacy = root.path().join("5.8.0.74");
+    fs::create_dir(&legacy).unwrap();
+    assert!(device::supported(&legacy));
 }

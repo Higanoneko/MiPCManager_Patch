@@ -17,22 +17,22 @@ const REG_VALUE: &str = "SpoofDevice";
 // 本模块只负责写入用户选定（或自定义）的代号。
 
 pub fn supported(dir: &Path) -> bool {
-    let version = if dir
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(install::MISMART_SHARE_REL))
-    {
-        dir.parent().unwrap_or(dir)
-    } else {
-        dir
-    };
-    !install::is_v6_or_newer(version)
-        && !version.join(install::MISMART_SHARE_REL).is_dir()
-        && !version.join("XiaomiPCManager.dll").is_file()
+    // 显式 --dir 也必须是可识别的旧版目录，不能把安装根或组件子目录当作旧版。
+    matches!(
+        install::version_of_dir(dir).as_deref(),
+        Some([1..=5, _, ..])
+    ) && !dir.join(install::MISMART_SHARE_REL).is_dir()
+        && !dir.join("XiaomiPCManager.dll").is_file()
+        && !dir.ancestors().any(|parent| {
+            parent
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(install::MISMART_SHARE_REL))
+        })
 }
 
 pub(crate) fn validate_target(dir: &Path, model: &str) -> Result<()> {
     if !supported(dir) {
-        bail!("6.0 已停用设备伪装。请使用 control-center apply 进行控制中心适配。");
+        bail!("请选择可识别的旧版管家版本目录。6.0 已停用设备伪装，请使用 control-center apply。");
     }
     if model.trim().is_empty() {
         bail!("机型代号不能为空");
