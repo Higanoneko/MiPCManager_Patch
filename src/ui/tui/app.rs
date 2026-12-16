@@ -1,7 +1,7 @@
 //! TUI 应用状态与事件循环。
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -9,7 +9,7 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::{Block, List, ListItem, Paragraph},
 };
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use mipcmanager_patch::{
@@ -20,11 +20,9 @@ use mipcmanager_patch::{
 
 use super::{theme, widgets};
 
-// ── Log message ───────────────────────────────────────────────────
-pub enum LogMessage {
-    Line(String),
-    Done,
-    Error(String),
+struct RunningOperation {
+    label: String,
+    handle: JoinHandle<(Result<Vec<String>>, ops::InstallationStatus)>,
 }
 
 // ── Tabs ───────────────────────────────────────────────────────────
@@ -140,91 +138,76 @@ impl PatchRow {
         }
     }
 
-    fn btn_execute(&self, idx: usize, app: &App, lang: Lang, tx: &Sender<LogMessage>) {
+    fn btn_execute(self, idx: usize, app: &mut App) {
+        let lang = app.lang;
         match (self, idx) {
             (PatchRow::Locale, 0) => {
                 let label = i18n::tr("tui.op.locale.apply", lang).to_string();
                 let region = app.region.clone();
-                spawn_op(tx.clone(), label, lang, move || {
-                    ops::apply_locale(None, &region, true, false)
-                });
+                app.start_operation(label, move || ops::apply_locale(None, &region, true, false));
             }
             (PatchRow::Locale, 1) => {
                 let label = i18n::tr("tui.op.locale.revert", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || {
-                    ops::revert_locale(None, true, false)
-                });
+                app.start_operation(label, || ops::revert_locale(None, true, false));
             }
             (PatchRow::ControlCenter, 0) => {
-                spawn_op(
-                    tx.clone(),
-                    i18n::tr("op.control.apply", lang).into(),
-                    lang,
-                    || ops::apply_control_center(None, false),
-                );
+                app.start_operation(i18n::tr("op.control.apply", lang).into(), || {
+                    ops::apply_control_center(None, false)
+                });
             }
             (PatchRow::ControlCenter, 1) => {
-                spawn_op(
-                    tx.clone(),
-                    i18n::tr("op.control.revert", lang).into(),
-                    lang,
-                    || ops::revert_control_center(None, false),
-                );
+                app.start_operation(i18n::tr("op.control.revert", lang).into(), || {
+                    ops::revert_control_center(None, false)
+                });
             }
             (PatchRow::Camera, 0) => {
                 let label = i18n::tr("tui.op.camera.apply", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || ops::apply_camera(None, false));
+                app.start_operation(label, || ops::apply_camera(None, false));
             }
             (PatchRow::Camera, 1) => {
                 let label = i18n::tr("tui.op.camera.revert", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || ops::revert_camera(None, false));
+                app.start_operation(label, || ops::revert_camera(None, false));
             }
             (PatchRow::Hotkey, 0) => {
                 let label = i18n::tr("tui.op.hotkey.apply", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || {
-                    ops::apply_mouse_hotkeys(None, false)
-                });
+                app.start_operation(label, || ops::apply_mouse_hotkeys(None, false));
             }
             (PatchRow::Hotkey, 1) => {
                 let label = i18n::tr("tui.op.hotkey.revert", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || {
-                    ops::revert_mouse_hotkeys(None, false)
-                });
+                app.start_operation(label, || ops::revert_mouse_hotkeys(None, false));
             }
             (PatchRow::Audio, 0) => {
                 let label = i18n::tr("tui.op.audio.wifi", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || {
+                app.start_operation(label, || {
                     ops::apply_audio(BroadcastMode::Wireless, None, false)
                 });
             }
             (PatchRow::Audio, 1) => {
                 let label = i18n::tr("tui.op.audio.lan", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || {
+                app.start_operation(label, || {
                     ops::apply_audio(BroadcastMode::Wired, None, false)
                 });
             }
             (PatchRow::Audio, 2) => {
                 let label = i18n::tr("tui.op.audio.revert", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || ops::revert_audio(None, false));
+                app.start_operation(label, || ops::revert_audio(None, false));
             }
             (PatchRow::Device, 0) => {
                 let model = app.current_device_model().to_string();
                 let label = i18n::tr("tui.op.device.apply", lang).replace("{model}", &model);
-                spawn_op(tx.clone(), label, lang, move || {
-                    ops::apply_device(&model, None, false)
-                });
+                app.start_operation(label, move || ops::apply_device(&model, None, false));
             }
             (PatchRow::Device, 1) | (PatchRow::LegacyRestore, 0) => {
                 let label = i18n::tr("tui.op.device.revert", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || ops::revert_device(None, false));
+                app.start_operation(label, || ops::revert_device(None, false));
             }
             (PatchRow::Xiaoai, 0) => {
                 let label = i18n::tr("tui.op.xiaoai.apply", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || ops::apply_xiaoai(None, false));
+                app.start_operation(label, || ops::apply_xiaoai(None, false));
             }
             (PatchRow::Xiaoai, 1) => {
                 let label = i18n::tr("tui.op.xiaoai.revert", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || ops::revert_xiaoai(None, false));
+                app.start_operation(label, || ops::revert_xiaoai(None, false));
             }
             _ => {}
         }
@@ -257,15 +240,9 @@ struct InputMode {
     buffer: String,
 }
 
-struct ConfirmMode {
-    message: String,
-    action_label: String,
-}
-
 // ── App state ────────────────────────────────────────────────────
 pub struct App {
     lang: Lang,
-    tx: Sender<LogMessage>,
 
     tab: Tab,
     rows: Vec<PatchRow>,
@@ -279,26 +256,20 @@ pub struct App {
     custom_device_model: Option<String>,
 
     input_mode: Option<InputMode>,
-    confirm_mode: Option<ConfirmMode>,
+    confirm_mode: Option<String>,
 
     load_status: fn() -> ops::InstallationStatus,
     status_lines: Vec<String>,
     full_features: bool,
 
     log: Vec<String>,
-    op_running: bool,
-    op_label: String,
+    operation: Option<RunningOperation>,
 }
 
 impl App {
-    pub fn new(
-        tx: Sender<LogMessage>,
-        lang: Lang,
-        load_status: fn() -> ops::InstallationStatus,
-    ) -> Self {
+    pub fn new(lang: Lang, load_status: fn() -> ops::InstallationStatus) -> Self {
         let mut app = Self {
             lang,
-            tx,
             tab: Tab::Patches,
             rows: Vec::new(),
             patch_idx: 0,
@@ -314,8 +285,7 @@ impl App {
             status_lines: Vec::new(),
             full_features: false,
             log: Vec::new(),
-            op_running: false,
-            op_label: String::new(),
+            operation: None,
         };
         app.refresh_status();
         app
@@ -325,37 +295,25 @@ impl App {
     pub fn run_loop(
         &mut self,
         terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
-        rx: Receiver<LogMessage>,
     ) -> Result<()> {
         let tick = Duration::from_millis(50);
         loop {
-            self.drain_log(&rx);
-            let _ = terminal.draw(|f| self.render(f));
+            self.poll_operation();
+            terminal.draw(|f| self.render(f))?;
 
-            if event::poll(tick)? {
-                match event::read()? {
-                    Event::Key(key) => {
-                        if key.kind == KeyEventKind::Release {
-                            continue;
-                        }
-                        if !self.handle_key(key.code) {
-                            return Ok(());
-                        }
-                    }
-                    Event::Mouse(mouse)
-                        if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
-                    {
-                        let _ = self.handle_mouse(mouse.column, mouse.row);
-                    }
-                    _ => {}
-                }
+            if event::poll(tick)?
+                && let Event::Key(key) = event::read()?
+                && key.kind != KeyEventKind::Release
+                && !self.handle_key(key.code)
+            {
+                return Ok(());
             }
         }
     }
 
     // ── Keyboard ───────────────────────────────────────────────
     fn handle_key(&mut self, code: KeyCode) -> bool {
-        if self.op_running {
+        if self.operation.is_some() {
             return true;
         }
         if self.input_mode.is_some() {
@@ -397,10 +355,6 @@ impl App {
             Tab::Log => self.handle_log_key(code),
             Tab::Install => self.handle_install_key(code),
         }
-        true
-    }
-
-    fn handle_mouse(&mut self, _col: u16, _row: u16) -> bool {
         true
     }
 
@@ -447,13 +401,9 @@ impl App {
     fn handle_confirm_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
-                if let Some(confirm) = self.confirm_mode.take()
-                    && confirm.action_label == "uninstall_product"
-                {
-                    let label = i18n::tr("tui.op.uninstall.product", self.lang).to_string();
-                    self.op_running = true;
-                    self.op_label = label.clone();
-                    spawn_op(self.tx.clone(), label, self.lang, ops::uninstall_product);
+                if self.confirm_mode.take().is_some() {
+                    let label = i18n::tr("tui.op.uninstall.product", self.lang).to_owned();
+                    self.start_operation(label, ops::uninstall_product);
                 }
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -492,10 +442,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let patch = self.rows[self.patch_idx];
-                let tx = self.tx.clone();
-                self.op_running = true;
-                self.op_label = patch.label(self.lang).to_owned();
-                patch.btn_execute(self.patch_btn_idx, self, self.lang, &tx);
+                patch.btn_execute(self.patch_btn_idx, self);
             }
             KeyCode::Char('m') | KeyCode::Char('M') => self.cycle_preset(),
             KeyCode::Char('c') | KeyCode::Char('C') => {
@@ -526,18 +473,11 @@ impl App {
             KeyCode::Enter => match UninstallRow::all()[self.uninstall_idx] {
                 UninstallRow::Msix => {
                     let label = i18n::tr("tui.op.uninstall.msix", self.lang).to_string();
-                    self.op_running = true;
-                    self.op_label = label.clone();
-                    spawn_op(self.tx.clone(), label, self.lang, || {
-                        ops::uninstall_msix(false)
-                    });
+                    self.start_operation(label, || ops::uninstall_msix(false));
                 }
                 UninstallRow::Product => match ops::uninstall_product_description() {
                     Ok(desc) => {
-                        self.confirm_mode = Some(ConfirmMode {
-                            message: desc,
-                            action_label: "uninstall_product".to_string(),
-                        });
+                        self.confirm_mode = Some(desc);
                     }
                     Err(e) => {
                         self.log.push(
@@ -555,9 +495,7 @@ impl App {
     fn handle_install_key(&mut self, code: KeyCode) {
         if code == KeyCode::Enter {
             let label = i18n::tr("tui.op.xiaoai.install", self.lang).to_string();
-            self.op_running = true;
-            self.op_label = label.clone();
-            spawn_op(self.tx.clone(), label, self.lang, ops::install_local_xiaoai);
+            self.start_operation(label, ops::install_local_xiaoai);
         }
     }
 
@@ -608,7 +546,10 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
-        let status = (self.load_status)();
+        self.set_status((self.load_status)());
+    }
+
+    fn set_status(&mut self, status: ops::InstallationStatus) {
         self.rows = PatchRow::available(status.features);
         self.patch_idx = self.patch_idx.min(self.rows.len().saturating_sub(1));
         self.patch_btn_idx = self.patch_btn_idx.min(
@@ -621,27 +562,57 @@ impl App {
         self.full_features = status.features.manager;
     }
 
-    fn drain_log(&mut self, rx: &Receiver<LogMessage>) {
-        loop {
-            match rx.try_recv() {
-                Ok(LogMessage::Line(line)) => {
-                    self.log.push(line);
-                    self.log_scroll = self.log.len().saturating_sub(1);
-                }
-                Ok(LogMessage::Done) => {
-                    self.op_running = false;
-                    self.op_label.clear();
-                    self.refresh_status();
-                }
-                Ok(LogMessage::Error(e)) => {
-                    self.log.push(format!("✗ {e}"));
-                    self.op_running = false;
-                    self.op_label.clear();
-                    self.log_scroll = self.log.len().saturating_sub(1);
-                }
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-            }
+    fn start_operation(
+        &mut self,
+        label: String,
+        action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+    ) {
+        if self.operation.is_some() {
+            return;
         }
+        let load_status = self.load_status;
+        self.log.push(format!("—— {label} ——"));
+        let worker = thread::Builder::new()
+            .name("mipcm-tui-operation".into())
+            .spawn(move || (action(), load_status()));
+        match worker {
+            Ok(handle) => self.operation = Some(RunningOperation { label, handle }),
+            Err(error) => self.log.push(format!("✗ {label} · {error}")),
+        }
+        self.log_scroll = self.log.len().saturating_sub(1);
+    }
+
+    fn poll_operation(&mut self) {
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(|active| active.handle.is_finished())
+        {
+            self.finish_operation();
+        }
+    }
+
+    fn finish_operation(&mut self) {
+        let Some(RunningOperation { label, handle }) = self.operation.take() else {
+            return;
+        };
+        match handle.join() {
+            Ok((result, status)) => {
+                self.set_status(status);
+                match result {
+                    Ok(lines) => {
+                        self.log.extend(lines);
+                        self.log.push(format!("✓ {label}"));
+                    }
+                    Err(error) => self.log.push(format!("✗ {label} · {error:#}")),
+                }
+            }
+            Err(_) => self.log.push(format!(
+                "✗ {label} · {}",
+                i18n::tr("tui.log.worker.failed", self.lang)
+            )),
+        }
+        self.log_scroll = self.log.len().saturating_sub(1);
     }
 
     // ── Rendering ──────────────────────────────────────────────
@@ -680,7 +651,7 @@ impl App {
                 f,
                 area,
                 i18n::tr("tui.overlay.confirm", self.lang),
-                &confirm.message,
+                confirm,
                 i18n::tr("tui.overlay.confirm.yn", self.lang),
             );
         }
@@ -706,9 +677,9 @@ impl App {
         let title = format!(" MiPCM Patch v{}", env!("CARGO_PKG_VERSION"));
         let mut title_spans = vec![Span::styled(title, theme::header_title())];
 
-        if self.op_running {
+        if let Some(operation) = &self.operation {
             title_spans.push(Span::styled(
-                format!("  ⏳ {}…", self.op_label),
+                format!("  ⏳ {}…", operation.label),
                 Style::default().fg(theme::YELLOW).bg(theme::ACCENT_DIM),
             ));
         }
@@ -952,26 +923,13 @@ impl App {
     }
 }
 
-// ── Free-standing spawn ─────────────────────────────────────────
-fn spawn_op<F>(tx: Sender<LogMessage>, label: String, _lang: Lang, f: F)
-where
-    F: FnOnce() -> Result<Vec<String>> + Send + 'static,
-{
-    std::thread::spawn(move || {
-        let _ = tx.send(LogMessage::Line(format!("—— {label} ——")));
-        match f() {
-            Ok(lines) => {
-                for line in lines {
-                    let _ = tx.send(LogMessage::Line(line));
-                }
-                let _ = tx.send(LogMessage::Line(format!("✓ {label} 完成")));
-            }
-            Err(e) => {
-                let _ = tx.send(LogMessage::Error(format!("✗ {label}: {e:#}")));
-            }
+impl Drop for App {
+    fn drop(&mut self) {
+        // 即使终端读写失败，也要等后台文件事务和服务恢复结束。
+        if let Some(active) = self.operation.take() {
+            let _ = active.handle.join();
         }
-        let _ = tx.send(LogMessage::Done);
-    });
+    }
 }
 
 #[cfg(test)]
@@ -1006,8 +964,7 @@ mod tests {
 
     #[test]
     fn input_region_uses_same_validation_as_cli() {
-        let (tx, _) = std::sync::mpsc::channel();
-        let mut app = App::new(tx, Lang::En, || ops::InstallationStatus {
+        let mut app = App::new(Lang::En, || ops::InstallationStatus {
             lines: vec!["fixture status".into()],
             ..Default::default()
         });
@@ -1026,8 +983,7 @@ mod tests {
 
     #[test]
     fn narrow_terminal_handles_multibyte_status_and_log() {
-        let (tx, _) = std::sync::mpsc::channel();
-        let mut app = App::new(tx, Lang::Zh, ops::InstallationStatus::default);
+        let mut app = App::new(Lang::Zh, ops::InstallationStatus::default);
         app.log.push("互联地区覆盖测试".repeat(18));
         app.status_lines = vec!["状态 — 跨地区剪贴板".repeat(10)];
         for width in [44, 80, 120] {
@@ -1037,5 +993,55 @@ mod tests {
                 terminal.draw(|frame| app.render(frame)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn busy_operation_rejects_extra_keys_and_can_retry_after_failure() {
+        let mut app = App::new(Lang::En, ops::InstallationStatus::default);
+        app.load_status = || ops::InstallationStatus {
+            lines: vec!["refreshed".into()],
+            ..Default::default()
+        };
+        // 只使用测试操作。即使退出键处理退化，也不在此测试中触发真实补丁。
+        app.tab = Tab::Log;
+        let (finish, wait) = std::sync::mpsc::channel();
+        app.start_operation("fixture".into(), move || {
+            wait.recv()?;
+            anyhow::bail!("fixture failed")
+        });
+        assert!(app.operation.is_some());
+        app.poll_operation();
+        assert!(app.handle_key(KeyCode::Enter));
+        assert!(app.handle_key(KeyCode::Char('q')));
+        assert!(app.handle_key(KeyCode::Esc));
+        assert!(app.handle_key(KeyCode::Tab));
+        assert!(app.tab == Tab::Log);
+        app.start_operation("duplicate".into(), || Ok(vec!["unexpected".into()]));
+        assert_eq!(app.operation.as_ref().unwrap().label, "fixture");
+        finish.send(()).unwrap();
+        app.finish_operation();
+        assert!(app.operation.is_none());
+        assert_eq!(app.status_lines, ["refreshed"]);
+        assert!(app.log.last().unwrap().contains("fixture failed"));
+        assert!(!app.log.iter().any(|line| line.contains("duplicate")));
+
+        app.start_operation("retry".into(), || Ok(vec!["restored".into()]));
+        app.finish_operation();
+        assert!(app.log.iter().any(|line| line == "restored"));
+        assert!(!app.handle_key(KeyCode::Char('q')));
+    }
+
+    #[test]
+    fn dropping_app_waits_for_worker_cleanup() {
+        let (done, completion) = std::sync::mpsc::channel();
+        let mut app = App::new(Lang::Zh, ops::InstallationStatus::default);
+        app.start_operation("fixture".into(), move || {
+            // 模拟终端退出时还在进行的恢复步骤。
+            thread::sleep(Duration::from_millis(15));
+            done.send(())?;
+            Ok(Vec::new())
+        });
+        drop(app);
+        completion.try_recv().unwrap();
     }
 }

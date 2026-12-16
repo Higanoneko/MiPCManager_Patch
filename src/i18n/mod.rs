@@ -264,6 +264,7 @@ tr_table!(tr_zh, {
     "tui.log.start" => "▶ 开始: {label}",
     "tui.log.done" => "✓ 完成: {label}",
     "tui.log.failed" => "{label} 失败: {error}",
+    "tui.log.worker.failed" => "后台操作异常退出",
     "tui.log.cancelled" => "已取消操作",
     "tui.log.error" => "❌ 错误: {error}",
 
@@ -551,6 +552,7 @@ tr_table!(tr_en, {
     "tui.log.start" => "▶ Start: {label}",
     "tui.log.done" => "✓ Done: {label}",
     "tui.log.failed" => "{label} failed: {error}",
+    "tui.log.worker.failed" => "Background operation ended unexpectedly",
     "tui.log.cancelled" => "Operation cancelled",
     "tui.log.error" => "❌ Error: {error}",
 
