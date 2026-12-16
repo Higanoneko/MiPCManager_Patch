@@ -103,8 +103,9 @@ tr_table!(tr_zh, {
     "section.status.full" => "安装状态",
 
     // ── 补丁标签 ──
-    "patch.locale" => "地区伪装",
+    "patch.locale" => "互联地区",
     "patch.control" => "控制中心",
+    "patch.control.hint" => "字幕转录、AI 降噪等功能入口",
     "patch.control.detail" => "控制中心机型适配 (XiaomiPCManager.dll)",
     "patch.control.desc" => "适配字幕转录、AI 降噪等入口，实际功能取决于硬件和驱动",
     "op.control.apply" => "控制中心机型适配 · 应用",
@@ -117,7 +118,7 @@ tr_table!(tr_zh, {
     "patch.legacy.restore.desc" => "6.0 已改用控制中心适配，可单独还原旧版机型伪装",
     "patch.device" => "设备伪装",
     "patch.xiaoai" => "超级小爱",
-    "patch.locale.detail" => "地区伪装 (micont_rtm.dll)",
+    "patch.locale.detail" => "互联地区 (micont_rtm.dll)",
     "patch.camera.detail" => "摄像头弹窗抑制 (PcControlCenter.dll)",
     "patch.hotkey.detail" => "鼠标快捷键（含两个侧键）",
     "patch.audio.detail" => "音频流转广播模式",
@@ -363,7 +364,7 @@ tr_table!(tr_en, {
     "btn.wifi" => "WiFi",
     "btn.lan" => "LAN",
     "btn.select" => "Select",
-    "btn.start-install" => "Start Install",
+    "btn.start-install" => "Install",
     "btn.confirm" => "Confirm Uninstall",
     "btn.clear-log" => "Clear Log",
     "btn.browse" => "Browse…",
@@ -389,8 +390,9 @@ tr_table!(tr_en, {
     "section.status.full" => "Install Status",
 
     // ── 补丁标签 ──
-    "patch.locale" => "Locale Spoof",
+    "patch.locale" => "Region",
     "patch.control" => "Control Center",
+    "patch.control.hint" => "Captions, AI noise reduction and more",
     "patch.control.detail" => "Control Center compatibility (XiaomiPCManager.dll)",
     "patch.control.desc" => "Enable supported caption and AI audio controls. Hardware and drivers still matter.",
     "op.control.apply" => "Control Center · Apply",
@@ -403,7 +405,7 @@ tr_table!(tr_en, {
     "patch.legacy.restore.desc" => "6.0 uses Control Center compatibility. Restore the previous device proxy here.",
     "patch.device" => "Device Spoof",
     "patch.xiaoai" => "Super XiaoAI",
-    "patch.locale.detail" => "Locale Spoof (micont_rtm.dll)",
+    "patch.locale.detail" => "Region (micont_rtm.dll)",
     "patch.camera.detail" => "Camera Toast Suppression (PcControlCenter.dll)",
     "patch.hotkey.detail" => "Mouse Hotkeys (including two side buttons)",
     "patch.audio.detail" => "Audio Stream Broadcast Mode",

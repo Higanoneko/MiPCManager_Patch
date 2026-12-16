@@ -20,6 +20,13 @@ pub fn download_manager(url: &str) -> Result<PathBuf> {
     download_manager_installer(url, &patcher_dir()?)
 }
 
+pub fn download_and_install_manager(url: &str) -> Result<Vec<String>> {
+    let installer = download_manager(url)?;
+    let mut log = vec![format!("✓ 安装包已下载：{}", installer.display())];
+    log.extend(install_from_path(&installer)?);
+    Ok(log)
+}
+
 // ===================== 卸载 =====================
 
 /// 卸载 MiDrop Ext MSIX 包，完成后重启资源管理器。

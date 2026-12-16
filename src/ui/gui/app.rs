@@ -17,10 +17,16 @@ fn main() {
 fn main() {
     elevate::ensure_elevated();
 
-    let lang = i18n::detect_lang();
+    let app = build_window(i18n::detect_lang());
+    refresh(&app);
+    app.run().unwrap();
+}
 
+#[cfg(windows)]
+fn build_window(lang: i18n::Lang) -> AppWindow {
     let app = AppWindow::new().unwrap();
 
+    app.set_app_version(env!("CARGO_PKG_VERSION").into());
     app.on_tr(move |key: SharedString| -> SharedString { i18n::tr(&key, lang).into() });
 
     let devices = devicelist::devices();
@@ -39,15 +45,20 @@ fn main() {
     app.set_model_codes(ModelRc::from(codes_model));
     app.set_custom_model_input(devicelist::default_code().into());
 
-    refresh(&app);
-
     setup_callbacks(&app, lang);
-
-    app.run().unwrap();
+    let weak = app.as_weak();
+    app.window().on_close_requested(move || {
+        if weak.upgrade().is_some_and(|app| app.get_busy()) {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    app
 }
 
 fn refresh(app: &AppWindow) {
-    show_status(app, ops::installation_status());
+    run_task(app, None, || Ok(Vec::new()));
 }
 
 fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
@@ -80,28 +91,47 @@ fn append_log(app: &AppWindow, label: &str, result: Result<Vec<String>>) {
     let current: String = app.get_log_text().into();
     app.set_log_text(format!("{}{}", current, log).into());
     app.set_log_viewport_y(-100000.0);
-    refresh(app);
 }
 
-fn run_patch(app: &AppWindow, label: &str, f: impl FnOnce() -> Result<Vec<String>>) {
-    append_log(app, label, f());
-}
-
-#[cfg(windows)]
-fn spawn_xiaoai_operation(
-    app_weak: slint::Weak<AppWindow>,
-    label: String,
-    operation: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+fn run_patch(
+    app: &AppWindow,
+    label: &str,
+    action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
 ) {
-    std::thread::spawn(move || {
-        let result = operation();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(app) = app_weak.upgrade() {
-                app.set_xiaoai_busy(false);
-                append_log(&app, &label, result);
-            }
+    run_task(app, Some(label), action);
+}
+
+/// 所有耗时操作共用一个忙碌状态。文件事务和服务恢复完成前不接收第二个操作。
+fn run_task(
+    app: &AppWindow,
+    label: Option<&str>,
+    action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+) {
+    if app.get_busy() || app.get_show_confirm() {
+        return;
+    }
+    app.set_busy(true);
+    app.set_operation_label(label.unwrap_or_default().into());
+    let weak = app.as_weak();
+    let title = label.map(String::from);
+    let worker = std::thread::Builder::new()
+        .name("mipcm-operation".into())
+        .spawn(move || {
+            let result = action();
+            let status = ops::installation_status();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(app) = weak.upgrade() else { return };
+                show_status(&app, status);
+                if let Some(title) = title {
+                    append_log(&app, &title, result);
+                }
+                app.set_busy(false);
+            });
         });
-    });
+    if let Err(error) = worker {
+        app.set_busy(false);
+        append_log(app, label.unwrap_or_default(), Err(error.into()));
+    }
 }
 
 #[cfg(windows)]
@@ -152,7 +182,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             let app = app_weak.unwrap();
             let m = model.to_string();
             let label = i18n::tr("gui.op.device.apply", lang).replace("{model}", &m);
-            run_patch(&app, &label, || ops::apply_device(&m, None, false));
+            run_patch(&app, &label, move || ops::apply_device(&m, None, false));
         }
     });
 
@@ -309,6 +339,9 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         let app_weak = app_weak.clone();
         move || {
             let app = app_weak.unwrap();
+            if app.get_busy() {
+                return;
+            }
             match ops::uninstall_product_description() {
                 Ok(d) => {
                     app.set_confirm_desc(d.into());
@@ -352,39 +385,11 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 return;
             }
             let app = app_weak.unwrap();
-            app.set_downloading(true);
-            let log = format!(
-                "{}\n",
-                i18n::tr("gui.downloading.start", lang).replace("{url}", &url)
+            run_patch(
+                &app,
+                i18n::tr("install.download.and.install", lang),
+                move || ops::download_and_install_manager(&url),
             );
-            let current: String = app.get_log_text().into();
-            app.set_log_text(format!("{}{}", current, log).into());
-
-            let app_weak2 = app_weak.clone();
-            std::thread::spawn(move || {
-                let result = ops::download_manager(&url);
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(app) = app_weak2.upgrade() else {
-                        return;
-                    };
-                    app.set_downloading(false);
-                    match result {
-                        Ok(path) => {
-                            let path_str = path.display().to_string();
-                            let label =
-                                i18n::tr("gui.op.install", lang).replace("{path}", &path_str);
-                            append_log(&app, &label, ops::install_from_path(&path));
-                        }
-                        Err(e) => {
-                            append_log(
-                                &app,
-                                i18n::tr("install.download.and.install", lang),
-                                Err(e),
-                            );
-                        }
-                    }
-                });
-            });
         }
     });
 
@@ -412,8 +417,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             }
             let path_str = p.display().to_string();
             let label = i18n::tr("gui.op.install", lang).replace("{path}", &path_str);
-            append_log(&app, &label, ops::install_from_path(&p));
-            app.set_path_input("".into());
+            run_patch(&app, &label, move || ops::install_from_path(&p));
         }
     });
 
@@ -425,16 +429,9 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 return;
             }
             let app = app_weak.unwrap();
-            app.set_xiaoai_busy(true);
-            let current: String = app.get_log_text().into();
-            let line = i18n::tr("gui.downloading.start", lang).replace("{url}", &url);
-            app.set_log_text(format!("{current}{line}\n").into());
-
-            spawn_xiaoai_operation(
-                app_weak.clone(),
-                i18n::tr("install.xiaoai.title", lang).to_string(),
-                move || ops::download_and_install_xiaoai(&url),
-            );
+            run_patch(&app, i18n::tr("install.xiaoai.title", lang), move || {
+                ops::download_and_install_xiaoai(&url)
+            });
         }
     });
 
@@ -463,13 +460,12 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 return;
             }
             let app = app_weak.unwrap();
-            app.set_xiaoai_busy(true);
-            app.set_xiaoai_path_input("".into());
             let label = i18n::tr("gui.op.xiaoai.install", lang)
                 .replace("{path}", &path.display().to_string());
-            spawn_xiaoai_operation(app_weak.clone(), label, move || {
-                ops::install_xiaoai_from_path(&path)
-            });
+            run_patch(&app, &label, move || ops::install_xiaoai_from_path(&path));
         }
     });
 }
+
+#[cfg(all(test, windows))]
+mod tests;

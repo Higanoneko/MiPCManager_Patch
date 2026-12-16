@@ -12,7 +12,8 @@ import {
 import "MiSans-Regular.ttf";
 
 export component AppWindow inherits Window {
-    title: "MiPCM Patch";
+    in property <string> app-version;
+    title: "MiPCM Patch " + root.app-version;
     icon: @image-url("MiPCManager.png");
     default-font-family: "MiSans";
     default-font-size: 14px;
@@ -28,12 +29,12 @@ export component AppWindow inherits Window {
     in-out property <bool> xiaoai-available: false;
     in-out property <string> last-error;
     in-out property <length> log-viewport-y: 0px;
-    in-out property <bool> downloading: false;
-    in-out property <bool> xiaoai-busy: false;
+    in-out property <bool> busy: false;
+    in-out property <string> operation-label;
     in-out property <bool> control-center-supported: false;
     in-out property <bool> legacy-device-supported: false;
     in-out property <bool> legacy-device-restore: false;
-    in-out property <bool> camera-supported: true;
+    in-out property <bool> camera-supported: false;
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
     in-out property <string> url-input;
@@ -86,21 +87,33 @@ export component AppWindow inherits Window {
             spacing: 8px;
             Text {
                 text: root.tr("app.title");
+                horizontal-stretch: 0;
                 font-size: 24px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
 
+            Text {
+                text: "v" + root.app-version;
+                horizontal-stretch: 0;
+                color: Palette.foreground.with-alpha(0.68);
+                vertical-alignment: center;
+                font-size: 14px;
+            }
+
             HorizontalLayout {
                 alignment: end;
+                horizontal-stretch: 1;
                 spacing: 6px;
                 Button {
+                    enabled: !root.busy;
                     height: 30px;
-                    width: 80px;
+                    width: 106px;
                     text: root.tr("btn.licenses");
                     clicked => { root.licenses(); }
                 }
                 Button {
+                    enabled: !root.busy;
                     height: 30px;
                     width: 80px;
                     text: root.tr("btn.refresh");
@@ -120,6 +133,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     border-radius: 10px;
                     border-width: 1px;
+                    border-color: Palette.foreground.with-alpha(0.18);
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
@@ -136,6 +150,7 @@ export component AppWindow inherits Window {
 
                         if !root.full-features: Text {
                             text: root.tr("gui.warn.no_full");
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -143,6 +158,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     border-radius: 10px;
                     border-width: 1px;
+                    border-color: Palette.foreground.with-alpha(0.18);
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
@@ -157,8 +173,9 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 alignment: end;
                                 Button {
+                                    enabled: !root.busy;
                                     height: 30px;
-                                    width: 80px;
+                                    width: 106px;
                                     text: root.tr("btn.clear-log");
                                     clicked => { root.clear-log(); }
                                 }
@@ -167,6 +184,9 @@ export component AppWindow inherits Window {
 
                         if root.last-error != "": Text {
                             text: root.tr("gui.warn.recent_error") + root.last-error;
+                            wrap: word-wrap;
+                            max-height: 70px;
+                            overflow: elide;
                             color: #dc3730;
                             font-size: 16px;
                         }
@@ -184,14 +204,18 @@ export component AppWindow inherits Window {
             ScrollView {
                 VerticalLayout {
                     alignment: start;
-                    spacing: 10px;
+                    spacing: 8px;
+                    padding-right: 8px;
 
                     Rectangle {
                         border-radius: 10px;
                         border-width: 1px;
+                        border-color: Palette.foreground.with-alpha(0.18);
                         VerticalLayout {
-                            padding: 16px;
-                            spacing: 10px;
+                            padding: 12px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            spacing: 7px;
                             Text {
                                 text: root.tr("section.patches");
                                 font-weight: 700;
@@ -199,7 +223,7 @@ export component AppWindow inherits Window {
                             }
 
                             HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.locale");
                                     vertical-alignment: center;
@@ -215,11 +239,13 @@ export component AppWindow inherits Window {
                                         color: Palette.foreground;
                                     }
                                     LineEdit {
+                                        enabled: !root.busy;
                                         text <=> root.region;
                                         placeholder-text: "CN";
                                         width: 68px;
                                     }
                                     Button {
+                                        enabled: !root.busy;
                                         height: 30px;
                                         width: 80px;
                                         primary: true;
@@ -228,6 +254,7 @@ export component AppWindow inherits Window {
                                     }
 
                                     Button {
+                                        enabled: !root.busy;
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
@@ -237,13 +264,14 @@ export component AppWindow inherits Window {
                             }
 
                             if root.legacy-device-restore: HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.legacy.restore");
                                     vertical-alignment: center;
                                     font-size: 16px;
                                 }
                                 Button {
+                                    enabled: !root.busy;
                                     height: 30px;
                                     width: 80px;
                                     text: root.tr("btn.revert");
@@ -252,11 +280,11 @@ export component AppWindow inherits Window {
                             }
 
                             if root.legacy-device-supported: HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.device");
                                     vertical-alignment: center;
-                                    min-width: 90px;
+                                    min-width: 110px;
                                     font-size: 16px;
                                 }
 
@@ -264,18 +292,19 @@ export component AppWindow inherits Window {
                                     spacing: 6px;
                                     alignment: end;
                                     CheckBox {
+                                        enabled: !root.busy;
                                         text: root.tr("hint.custom");
                                         checked <=> root.custom-mode;
                                     }
                                     if !root.custom-mode: ComboBox {
                                         model: root.model-presets;
                                         current-index <=> root.model-idx;
-                                        width: 320px;
+                                        width: min(320px, root.width - 820px);
                                     }
                                     if root.custom-mode: LineEdit {
                                         text <=> root.custom-model-input;
                                         placeholder-text: root.tr("hint.model.code");
-                                        width: 320px;
+                                        width: min(320px, root.width - 820px);
                                     }
 
                                     Button {
@@ -283,7 +312,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.apply");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => {
                                              if root.custom-mode {
                                                  root.apply-device(root.custom-model-input);
@@ -297,15 +326,14 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.revert-device(); }
                                     }
                                 }
                             }
 
-                            HorizontalLayout {
-                                spacing: 10px;
-                                visible: root.control-center-supported;
+                            if root.control-center-supported: HorizontalLayout {
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.control");
                                     vertical-alignment: center;
@@ -313,6 +341,13 @@ export component AppWindow inherits Window {
                                     font-size: 16px;
                                 }
 
+                                Text {
+                                    text: root.tr("patch.control.hint");
+                                    color: Palette.foreground.with-alpha(0.72);
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
                                 HorizontalLayout {
                                     spacing: 6px;
                                     Button {
@@ -320,7 +355,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.apply");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.apply-control-center(); }
                                     }
 
@@ -328,15 +363,14 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.revert-control-center(); }
                                     }
                                 }
                             }
 
-                            HorizontalLayout {
-                                spacing: 10px;
-                                visible: root.camera-supported;
+                            if root.camera-supported: HorizontalLayout {
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.camera");
                                     vertical-alignment: center;
@@ -351,7 +385,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.apply");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.apply-camera(); }
                                     }
 
@@ -359,14 +393,14 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.revert-camera(); }
                                     }
                                 }
                             }
 
                             HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.hotkey");
                                     vertical-alignment: center;
@@ -381,7 +415,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.apply");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.apply-hotkey(); }
                                     }
 
@@ -389,14 +423,14 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.revert-hotkey(); }
                                     }
                                 }
                             }
 
                             HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.audio");
                                     vertical-alignment: center;
@@ -411,7 +445,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.wifi");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.apply-audio-wifi(); }
                                     }
 
@@ -420,7 +454,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.lan");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.apply-audio-lan(); }
                                     }
 
@@ -428,14 +462,14 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
-                                        enabled: root.full-features;
+                                        enabled: root.full-features && !root.busy;
                                         clicked => { root.revert-audio(); }
                                     }
                                 }
                             }
 
                             HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
                                 Text {
                                     text: root.tr("patch.xiaoai");
                                     vertical-alignment: center;
@@ -450,7 +484,7 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.apply");
-                                        enabled: root.xiaoai-available && !root.xiaoai-busy;
+                                        enabled: root.xiaoai-available && !root.busy;
                                         clicked => { root.apply-xiaoai(); }
                                     }
 
@@ -458,7 +492,7 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         text: root.tr("btn.revert");
-                                        enabled: root.xiaoai-available && !root.xiaoai-busy;
+                                        enabled: root.xiaoai-available && !root.busy;
                                         clicked => { root.revert-xiaoai(); }
                                     }
                                 }
@@ -470,8 +504,11 @@ export component AppWindow inherits Window {
                     Rectangle {
                         border-radius: 10px;
                         border-width: 1px;
+                        border-color: Palette.foreground.with-alpha(0.18);
                         VerticalLayout {
-                            padding: 16px;
+                            padding: 12px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
                             spacing: 8px;
                             Text {
                                 text: root.tr("install.title");
@@ -482,19 +519,17 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 LineEdit {
+                                    enabled: !root.busy;
                                     text <=> root.url-input;
                                     placeholder-text: root.tr("install.download.placeholder");
                                 }
 
-                                if root.downloading: Spinner {
-                                    indeterminate: true;
-                                }
                                 Button {
                                     height: 30px;
                                     width: 166px;
                                     primary: true;
                                     text: root.tr("install.download.and.install");
-                                    enabled: !root.downloading && root.url-input != "";
+                                    enabled: !root.busy && root.url-input != "";
                                     clicked => { root.download-and-install(root.url-input); }
                                 }
                             }
@@ -502,11 +537,13 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 LineEdit {
+                                    enabled: !root.busy;
                                     text <=> root.path-input;
                                     placeholder-text: root.tr("install.file.placeholder");
                                 }
 
                                 Button {
+                                    enabled: !root.busy;
                                     height: 30px;
                                     width: 80px;
                                     text: root.tr("btn.select");
@@ -518,7 +555,7 @@ export component AppWindow inherits Window {
                                     width: 80px;
                                     primary: true;
                                     text: root.tr("btn.start-install");
-                                    enabled: root.path-input != "";
+                                    enabled: !root.busy && root.path-input != "";
                                     clicked => { root.start-install(root.path-input); }
                                 }
                             }
@@ -528,8 +565,11 @@ export component AppWindow inherits Window {
                     Rectangle {
                         border-radius: 10px;
                         border-width: 1px;
+                        border-color: Palette.foreground.with-alpha(0.18);
                         VerticalLayout {
-                            padding: 16px;
+                            padding: 12px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
                             spacing: 8px;
                             Text {
                                 text: root.tr("install.xiaoai.title");
@@ -538,24 +578,23 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.tr("install.xiaoai.note");
+                                wrap: word-wrap;
                             }
 
                             HorizontalLayout {
                                 spacing: 6px;
                                 LineEdit {
+                                    enabled: !root.busy;
                                     text <=> root.xiaoai-url-input;
                                     placeholder-text: root.tr("install.download.placeholder");
                                 }
 
-                                if root.xiaoai-busy: Spinner {
-                                    indeterminate: true;
-                                }
                                 Button {
                                     height: 30px;
                                     width: 166px;
                                     primary: true;
                                     text: root.tr("install.download.and.install");
-                                    enabled: !root.xiaoai-busy && root.xiaoai-url-input != "";
+                                    enabled: !root.busy && root.xiaoai-url-input != "";
                                     clicked => { root.download-and-install-xiaoai(root.xiaoai-url-input); }
                                 }
                             }
@@ -563,6 +602,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 LineEdit {
+                                    enabled: !root.busy;
                                     text <=> root.xiaoai-path-input;
                                     placeholder-text: root.tr("install.file.placeholder");
                                 }
@@ -571,7 +611,7 @@ export component AppWindow inherits Window {
                                     height: 30px;
                                     width: 80px;
                                     text: root.tr("btn.select");
-                                    enabled: !root.xiaoai-busy;
+                                    enabled: !root.busy;
                                     clicked => { root.browse-xiaoai-installer(); }
                                 }
 
@@ -580,7 +620,7 @@ export component AppWindow inherits Window {
                                     width: 80px;
                                     primary: true;
                                     text: root.tr("btn.start-install");
-                                    enabled: !root.xiaoai-busy && root.xiaoai-path-input != "";
+                                    enabled: !root.busy && root.xiaoai-path-input != "";
                                     clicked => { root.start-xiaoai-install(root.xiaoai-path-input); }
                                 }
                             }
@@ -590,8 +630,11 @@ export component AppWindow inherits Window {
                     Rectangle {
                         border-radius: 10px;
                         border-width: 1px;
+                        border-color: Palette.foreground.with-alpha(0.18);
                         VerticalLayout {
-                            padding: 16px;
+                            padding: 12px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
                             spacing: 8px;
                             Text {
                                 text: root.tr("section.uninstall");
@@ -602,12 +645,14 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Button {
+                                    enabled: !root.busy;
                                     height: 30px;
                                     text: root.tr("gui.uninstall.msix");
                                     clicked => { root.uninstall-msix(); }
                                 }
 
                                 Button {
+                                    enabled: !root.busy;
                                     height: 30px;
                                     text: root.tr("gui.uninstall.product");
                                     clicked => { root.request-uninstall(); }
@@ -641,7 +686,7 @@ export component AppWindow inherits Window {
                     background: Palette.background;
                     border-radius: 10px;
                     border-width: 1px;
-                    border-color: Palette.border;
+                    border-color: Palette.foreground.with-alpha(0.18);
                     drop-shadow-blur: 16px;
                     drop-shadow-color: #00000040;
                     min-width: 380px;
@@ -663,12 +708,14 @@ export component AppWindow inherits Window {
                             alignment: end;
                             spacing: 8px;
                             Button {
+                                enabled: !root.busy;
                                 height: 30px;
                                 text: root.tr("btn.cancel");
                                 clicked => { root.cancel-uninstall(); }
                             }
 
                             Button {
+                                enabled: !root.busy;
                                 height: 30px;
                                 text: root.tr("btn.confirm");
                                 primary: true;
@@ -676,6 +723,44 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if root.busy: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000055;
+        TouchArea { width: 100%; height: 100%; }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 400px;
+            height: 118px;
+            border-radius: 10px;
+            background: Palette.background;
+            border-color: Palette.foreground.with-alpha(0.18);
+            border-width: 1px;
+            HorizontalLayout {
+                padding: 24px;
+                spacing: 18px;
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Spinner { width: 32px; height: 32px; indeterminate: true; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    if root.operation-label != "": Text {
+                        text: root.operation-label;
+                        font-size: 16px;
+                        font-weight: 700;
+                        overflow: elide;
+                        max-width: 294px;
+                    }
+                    Text { text: root.tr("operation.wait"); }
                 }
             }
         }
