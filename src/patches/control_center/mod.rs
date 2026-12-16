@@ -7,7 +7,7 @@ use crate::{
         dotnet::{self, Method, MethodHeader},
         pe::PeImage,
     },
-    install::{self, FilePlan, FileSnapshot},
+    install::{self, FileChange, FilePlan, FileSnapshot},
 };
 use anyhow::{Context, Result, ensure};
 use std::{ops::Range, path::Path};
@@ -214,11 +214,16 @@ pub fn current_state(path: &Path) -> Result<Status> {
     })
 }
 
-pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<Report>> {
+fn apply_dll(path: &Path) -> Result<(FileChange, Report)> {
     let snapshot = FileSnapshot::read(path)?;
     snapshot.validate_backup(transform)?;
     let mut file = snapshot.edit();
     let report = transform(&mut file.after)?;
+    Ok((file, report))
+}
+
+pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<Report>> {
+    let (file, report) = apply_dll(path)?;
     Ok(FilePlan::new([file], report))
 }
 
@@ -226,14 +231,17 @@ pub fn apply(path: &Path) -> Result<Report> {
     plan_apply(path)?.commit()
 }
 
-pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
+fn revert_dll(path: &Path) -> Result<FileChange> {
     let snapshot = FileSnapshot::read(path)?;
     ensure!(
         snapshot.check_original(transform)?.outcome == PatchOutcome::Patched,
         "备份已经是补丁状态，无法恢复原版"
     );
-    let file = snapshot.restore()?;
-    Ok(FilePlan::new([file], ()))
+    snapshot.restore()
+}
+
+pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
+    Ok(FilePlan::new([revert_dll(path)?], ()))
 }
 
 pub fn revert(path: &Path) -> Result<()> {
