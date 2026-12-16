@@ -9,7 +9,7 @@
 #[cfg(test)]
 use crate::install;
 use crate::{
-    infra,
+    infra::{self, bytes::read_js_ident},
     install::{FilePlan, FileSnapshot},
 };
 use anyhow::{Context, Result, bail};
@@ -54,26 +54,6 @@ struct MouseHandlerMatch {
     /// 使用本版本的回调标识符生成侧键映射。
     mapping: String,
     is_patched: bool,
-}
-
-fn is_js_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
-}
-
-fn is_js_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-}
-
-fn read_js_ident(slice: &[u8]) -> Option<(&[u8], usize)> {
-    let first = *slice.first()?;
-    if !is_js_ident_start(first) {
-        return None;
-    }
-    let mut len = 1;
-    while len < slice.len() && len < 32 && is_js_ident_continue(slice[len]) {
-        len += 1;
-    }
-    Some((&slice[..len], len))
 }
 
 fn parse_mouse_handler_at(data: &[u8], start: usize) -> Option<MouseHandlerMatch> {
@@ -141,16 +121,9 @@ fn parse_mouse_handler_at(data: &[u8], start: usize) -> Option<MouseHandlerMatch
 }
 
 fn find_mouse_handler_matches(data: &[u8]) -> Vec<MouseHandlerMatch> {
-    let mut matches = Vec::new();
-    let mut offset = 0usize;
-    while let Some(rel) = infra::bytes::find_bytes(&data[offset..], MOUSE_HANDLER_PREFIX) {
-        let pos = offset + rel;
-        if let Some(m) = parse_mouse_handler_at(data, pos) {
-            matches.push(m);
-        }
-        offset = pos + MOUSE_HANDLER_PREFIX.len();
-    }
-    matches
+    infra::bytes::offsets(data, MOUSE_HANDLER_PREFIX)
+        .filter_map(|pos| parse_mouse_handler_at(data, pos))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

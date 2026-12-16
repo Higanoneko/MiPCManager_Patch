@@ -26,6 +26,33 @@ pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack, needle)
 }
 
+/// 所有不重叠的匹配起点。与 `find_bytes` 一致，空特征不匹配。
+pub(crate) fn offsets<'a>(
+    haystack: &'a [u8],
+    needle: &'a [u8],
+) -> impl Iterator<Item = usize> + 'a {
+    (!needle.is_empty())
+        .then(|| memchr::memmem::find_iter(haystack, needle))
+        .into_iter()
+        .flatten()
+}
+
+/// 压缩 JavaScript 中简短的 ASCII 标识符。
+pub(crate) fn read_js_ident(slice: &[u8]) -> Option<(&[u8], usize)> {
+    let first = *slice.first()?;
+    if !first.is_ascii_alphabetic() && first != b'_' && first != b'$' {
+        return None;
+    }
+    let mut len = 1;
+    while let Some(&b) = slice.get(len) {
+        if len == 32 || (!b.is_ascii_alphanumeric() && b != b'_' && b != b'$') {
+            break;
+        }
+        len += 1;
+    }
+    Some((&slice[..len], len))
+}
+
 /// 比较两份等长数据，忽略指定的单字节位置。下标必须严格递增且位于数据内。
 pub(crate) fn equal_except(a: &[u8], b: &[u8], offsets: &[usize]) -> bool {
     if a.len() != b.len() {
@@ -117,6 +144,16 @@ pub fn locate_single_byte(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offsets_and_javascript_identifiers() {
+        assert_eq!(offsets(b"abcabc", b"ab").collect::<Vec<_>>(), [0, 3]);
+        assert_eq!(offsets(b"aaaa", b"aa").collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(offsets(b"abc", b"").next(), None);
+        assert_eq!(read_js_ident(b"$a_73()").unwrap().0, b"$a_73");
+        assert!(read_js_ident(b"3ident").is_none());
+        assert!(read_js_ident(b"").is_none());
+    }
 
     #[test]
     fn equal_except_checks_every_other_byte_and_rejects_bad_indices() {
