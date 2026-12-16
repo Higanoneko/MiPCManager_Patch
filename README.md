@@ -1,147 +1,114 @@
 ![Header](assets/MiPCMPatcher.png)
 
-# MiPCM Patch
+# MiPCM Patch 3.0
 
-为「小米电脑管家 / 小米互联 / 超级小爱」提供功能增强、安装辅助与还原能力的补丁工具。支持图形界面与命令行两种使用方式。
+在 Windows 上为小米电脑管家、小米互联和超级小爱提供功能增强、安装辅助与还原。可以使用独立的图形界面，也可以用命令行或终端菜单。
 
-![GUI 预览](assets/MiPCM_GUI.png)
+**小米电脑管家 6.0 采用 [Gosoki 的方案](https://github.com/Gosoki/xiaomi-pcmanager-patch) 解锁控制中心功能，保留真实机型。** 「功能解锁」与「互联地区」相互独立，按需应用和还原。
 
-## 能做什么
+> 本页描述 `3.0` 开发分支。[Releases](../../releases) 中的 2.x 版本没有下文的 `control-center` 命令。自行构建见[技术说明](TechnicalIntroduce.md#构建与测试)。
 
-| 功能 | 说明 |
-|---|---|
-| 🗺️ **地区伪装** | 让小米电脑管家读取指定的地区值（默认 `CN`），不修改系统真实地区 |
-| 📷 **抑制摄像头误报弹窗** | 屏蔽「摄像头暂不可用，点击确定打开设备管理器」这类本机摄像头被误判禁用的弹窗（仅 6.0 以下版本；6.0 起不再需要） |
-| 🖱️ **鼠标快捷键** | 允许把鼠标中键、右键和两个侧键设为小米电脑管家快捷键 |
-| 🔊 **音频流转增强** | 在无线 WiFi 与有线 LAN 之间切换音频流转的网络介质 |
-| 💻 **设备伪装** | 伪装为指定机型，解锁机型相关功能 |
-| 📦 **安装小米电脑管家** | 自动查找或下载安装包，释放必要的补丁文件后启动安装；安装后如需设备伪装，单独执行「设备伪装」即可 |
-| 📦 **安装超级小爱** | 辅助运行安装包，安装完成后向实际版本目录部署专用 `userenv.dll`（不限制版本） |
-| 📊 **状态查看** | 检查当前安装位置、各补丁状态 |
+![6.0 图形界面预览，使用模拟安装信息](assets/MiPCM_GUI_3.png)
 
-每个功能均提供一键还原，所有补丁操作幂等、可重复执行。
+*上图使用模拟的 6.0.2.47 安装信息，展示未应用时的界面。*
 
-## 下载
+## 选择功能
 
-从 [Releases](../../releases) 页面下载最新版本：
-
-- `MiPCM_GUI_v*.*.*.exe` — 图形界面（推荐）
-- `MiPCM_CLI_v*.*.*.exe` — 命令行工具
+| 遇到的情况 | 建议操作 | 适用范围 |
+| --- | --- | --- |
+| 控制中心没有 AI 降噪、智能跟踪拾音等入口，或字幕转录打不开 | 应用「功能解锁」，重新打开管家 | 完整版 6.0，仍需硬件、驱动和相关组件支持 |
+| 手机复制能在电脑粘贴，反过来不行，且两端地区不同 | 在「互联地区」填写手机的两位地区代码并应用 | 完整版 6.0，不改 Windows 的国家或地区 |
+| 旧版管家或独立互联需要指定地区 | 使用同一个「互联地区」入口，工具会识别旧方案 | 5.x、PcContinuity、HyperConnect |
+| 想用鼠标中键、右键或侧键作快捷键 | 应用「鼠标快捷键」 | 有兼容设置页的完整版 |
+| 音频流转需要指定无线或有线网卡 | 在「音频流转」选择 WiFi 或 LAN | 有兼容音频组件的完整版 |
+| 旧版摄像头被误报不可用，或需要设置机型 | 选择「摄像头弹窗」或「设备伪装」 | 旧版管家，6.0 隐藏这两项 |
+| 需要安装或维护超级小爱 | 选择安装包，或对已安装版本应用、还原补丁 | 独立探测超级小爱安装目录 |
 
 ## 快速开始
 
-### 图形界面
+1. 保存正在处理的工作，打开 `MiPCM_GUI.exe`，先查看左侧的安装位置和状态。发布构建包含管理员清单，Windows 可能显示 UAC 提示。
+2. 选择需要的操作。地区示例为 `CN`、`JP`、`US`，默认值为 `CN`。两端地区一致时通常无需应用地区覆盖。
+3. 等待操作结束，查看日志。操作中窗口会阻止关闭，请在结束后再次关闭。如果想撤销，使用同一行的「还原」。操作可能关闭相关进程，按日志提示重新打开应用。
 
-双击 `MiPCM_GUI_*.exe`，在弹出的 UAC 窗口中点击「是」，即可看到补丁操作界面：
+无参数运行 `MiPCM_CLI.exe` 进入终端菜单。用方向键选中项目和按钮，按 `Enter` 执行。在互联地区行按 `C` 编辑地区，`S` 查看状态，`R` 刷新，`Q` 退出。
 
-1. 点击「刷新状态」查看当前安装情况
-2. 按需点击各功能的「应用」按钮
-3. 出问题时点击对应「还原」即可恢复
+### 电脑管家 6.0 命令
 
-支持选择本地 `.exe` 安装包或输入下载地址进行安装。
+以下 PowerShell 示例可以按需单独执行。`status` 只读，`apply` 应用，`revert` 还原。
 
-### 命令行
+```powershell
+.\MiPCM_CLI.exe status
+.\MiPCM_CLI.exe control-center status
+.\MiPCM_CLI.exe control-center apply
+.\MiPCM_CLI.exe locale status
+.\MiPCM_CLI.exe locale apply --region CN
 
-```text
-# 查看状态
-MiPCM_CLI.exe status
-
-# 地区伪装
-MiPCM_CLI.exe locale apply
-MiPCM_CLI.exe locale revert
-
-# 抑制摄像头弹窗（仅 6.0 以下版本）
-MiPCM_CLI.exe camera apply
-MiPCM_CLI.exe camera revert
-
-# 鼠标快捷键（含两个侧键）
-MiPCM_CLI.exe hotkey apply
-MiPCM_CLI.exe hotkey revert
-
-# 音频流转
-MiPCM_CLI.exe audio apply --mode lan     # 有线模式
-MiPCM_CLI.exe audio apply --mode wifi    # 无线模式
-MiPCM_CLI.exe audio revert
-
-# 设备伪装
-MiPCM_CLI.exe device apply --model TM2425   # 代号见 src/devicelist/devicelist.yaml
-MiPCM_CLI.exe device revert
-
-# 安装小米电脑管家
-MiPCM_CLI.exe install
-MiPCM_CLI.exe install --installer "D:\path\to\installer.exe"
-
-# 安装超级小爱并注入补丁
-MiPCM_CLI.exe xiaoai install
-MiPCM_CLI.exe xiaoai install --installer "D:\path\to\XiaoaiAgent_Setup.exe"
-MiPCM_CLI.exe xiaoai install --url "https://example.com/XiaoaiAgent_Setup.exe"
-
-# 维护已安装的超级小爱补丁
-MiPCM_CLI.exe xiaoai apply
-MiPCM_CLI.exe xiaoai revert
+# 需要撤销时选择对应的命令
+.\MiPCM_CLI.exe locale revert
+.\MiPCM_CLI.exe control-center revert
 ```
 
-无参数运行会进入交互菜单。
+`status` 汇总显示各项状态。`control-center status` 还会列出具体方法名和跳过原因。`0/7` 表示识别到 7 个判断项，其中 0 项已应用。一个功能可能同时有可用性和入口两个判断，各版本的数量也可能不同。
 
-## 常见问题
+自动探测结果不符时，可显式传入 `--dll`。两个文件位于不同的目录。以下示例的版本号请换成实际版本。
 
-<details>
-<summary>为什么需要管理员权限？</summary>
-
-补丁需要修改 `C:\Program Files` 下的文件，因此需要管理员权限。Release 版 exe 已内嵌管理员权限清单，双击运行时会自动弹出 UAC。
-</details>
-
-<details>
-<summary>补丁后需要重启电脑吗？</summary>
-
-小米电脑管家相关补丁通常不需要重启，补丁后手动重新打开小米电脑管家即可。安装、应用或还原超级小爱补丁后，请按程序提示重启电脑；程序不会自动重启。
-</details>
-
-<details>
-<summary>有线音频流转出现重复设备怎么办？</summary>
-
-在手机端将该电脑「移除 / 忘记」后重新配对即可。
-</details>
-
-<details>
-<summary>6.0 及以上版本的安装目录有什么不同？</summary>
-
-工具截取版本目录名（如 `6.0.2.19`）并按数值判断版本。6.0 起功能组件位于 `<版本目录>\MiSmartShare`，工具会自动在该目录下加载 / Patch 补丁；`msimg32.dll` 仍与 `XiaomiPCManager.exe` 同在版本目录（该目录还含 `Uninstall.exe`）。摄像头弹窗补丁在 6.0 及以上版本不再需要，界面会自动隐藏。
-</details>
-
-<details>
-<summary>只安装了「小米互联 / 互联互通」能用吗？</summary>
-
-「小米互联 / 互联互通」(PcContinuity / HyperConnect 2.0) 仅支持**地区伪装**功能。摄像头弹窗、鼠标快捷键、音频流转、设备伪装等功能需要完整版「小米电脑管家」(XiaomiPCManager)。
-</details>
-
-<details>
-<summary>操作失败提示"拒绝访问"怎么办？</summary>
-
-工具会自动关闭对应进程并重试一次。如果仍然失败，请手动关闭小米电脑管家相关进程后重试。
-</details>
-
-## 维护机型列表
-
-机型代号与名称统一放在 [`src/devicelist/devicelist.yaml`](src/devicelist/devicelist.yaml)：
-
-```yaml
-device_list:
-  TM2425: 'Redmi Book Pro 14 (2026)'
+```powershell
+$version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
+.\MiPCM_CLI.exe control-center status --dll "$version\XiaomiPCManager.dll"
+.\MiPCM_CLI.exe locale status --dll "$version\MiSmartShare\micont_rtm.dll"
 ```
 
-在 `device_list` 下追加一行 `  CODE: '机型名'` 并重新编译，CLI 默认机型、GUI / TUI 预置列表会自动同步；列表首项为默认机型。`--model` 仍可传入任意自定义代号。
+- `--no-kill` 跳过自动关闭进程和停止服务。文件仍被占用时，请先手动关闭相关应用。
+- `locale apply --no-registry` 只修改 DLL，不写地区值。`locale revert --no-registry` 还原文件并留下现有配置。一般使用默认行为即可。
+- 完整版 6.0 修改地区时，工具会尝试停止原先正在运行的 `micont_service`，完成后恢复其运行状态。原先停止的服务不会被主动启动。
 
-## 技术说明
+### 从 2.x 或其他工具迁移
 
-补丁原理、定位方式、实现细节与构建说明详见 [TechnicalIntroduce.md](TechnicalIntroduce.md)。
+- 若 6.0 已应用旧地区补丁，先执行 `locale revert` 还原 `XCN`，再按需应用新方案。遇到旧补丁提示时请勿叠加修改。
+- 已安装的 6.0 不需要选择机型。发现本工具以前部署的机型代理时，界面单独提供「仅还原」，也可以执行 `device revert`。应用控制中心补丁不会自动删除旧代理。
+- 本工具的原始备份名以 `.orig.bak` 结尾。其他工具的 `.bak` 不会被接管。若出现「需恢复」「外部修改」或备份不匹配，请保留文件与日志，先用原工具还原，或通过官方安装程序修复。不要用旧版本的 DLL 覆盖升级后的文件。
+
+### 其他功能
+
+```powershell
+.\MiPCM_CLI.exe hotkey apply
+.\MiPCM_CLI.exe hotkey revert
+.\MiPCM_CLI.exe audio apply --mode wifi
+.\MiPCM_CLI.exe audio apply --mode lan
+.\MiPCM_CLI.exe audio revert
+.\MiPCM_CLI.exe licenses
+.\MiPCM_CLI.exe --help
+```
+
+无线音频模式默认尝试配置 Wi-Fi 本地子网优先路由。仅切换广播模式时，可加 `--no-wifi-local-route`。有线模式和音频还原会尝试清理本工具记录的路由。
+
+旧版机型表维护在 [devicelist.yaml](src/devicelist/devicelist.yaml)，首项为默认值。自动探测时仅旧版提供设备伪装与摄像头补丁。单独安装的小米互联只提供地区功能，超级小爱独立维护。
+
+## 安装和卸载
+
+图形界面可选择本地 `.exe` 文件或输入下载地址。命令行可用 `install --installer`、`xiaoai install --installer` 指定完整路径。自动发现目前仍有命名限制，[安装包宽匹配](TODO.md) 已列入待办。
+
+请选择自己信任的安装包。6.0 和版本不明确的管家安装包按普通方式启动。日志中的「已启动」只表示安装进程已创建。完成安装后，请自行确认结果并刷新状态。超级小爱操作结束后，按提示重启电脑。
+
+卸载完整版管家或独立互联时，先核对确认窗口中的产品和版本目录。确认后如果检测到产品或版本目录变化，工具会停止卸载，刷新后再确认即可。若主程序已卸载但残留清理失败，日志会列出遇到问题的服务或文件，请保留日志与备份。
+
+## 验证范围
+
+- 本项目只读检查过 6.0.2.47 的文件，识别出 7 个控制中心判断项和互联地区特征。没有在该设备上写入补丁或验证功能效果。
+- Rust 版本使用合成 .NET 程序集、临时文件、模拟注册表和服务验证应用、重复应用及还原。另对旧版摄像头、音频和独立互联样本做了离线测试。
+- [Gosoki 原方案](https://github.com/Gosoki/xiaomi-pcmanager-patch/tree/9587461b101b853a49cfe9ed4ec70027fad39819) 的作者记录了 6.0.0.39 的实机结果和 6.0.2.30 的离线检查。Rust 版本还需单独做实机联调。
+
+软件更新可能覆盖补丁。修改后的文件也可能无法通过原始数字签名校验。
+
+开发者可查阅[技术说明](TechnicalIntroduce.md)了解版本选择、操作流程、备份与测试。
 
 ## 致谢
 
-- Coolapk @Na1veMagic：地区伪装实现思路
-- @WWW4R4E : 的 [WWW4R4E/Mi-transfer-station](https://github.com/WWW4R4E/Mi-transfer-station) 的 CecilDll 为摄像头 Patch 做了基础
-- @ChsBuffer ：设备伪装所用 `msimg32.dll`
-- @FarMounTAI : 超级小爱专用 `userenv.dll`
+- [Gosoki / xiaomi-pcmanager-patch](https://github.com/Gosoki/xiaomi-pcmanager-patch) 提供 6.0 控制中心与互联地区方案，详见[第三方许可](THIRD_PARTY_NOTICES.md)。
+- Coolapk @Na1veMagic 提供了地区伪装的实现思路。
+- @WWW4R4E 在 [Mi-transfer-station](https://github.com/WWW4R4E/Mi-transfer-station) 提供的 CecilDll 为摄像头补丁打下基础。
+- @ChsBuffer 提供了设备伪装使用的 `msimg32.dll`。
+- @FarMounTAI 提供了超级小爱专用的 `userenv.dll`。
 
 ## 免责声明
 

@@ -1,105 +1,79 @@
-# Technical Introduce
+# MiPCM Patch 3.0 技术说明
 
-本文档记录 MiPCManager Patcher 对小米电脑管家、小米互联 / 互联互通和超级小爱执行的操作，以及补丁原理、定位方式、实现细节与构建说明。面向普通用户的功能说明见 [README.md](README.md)。
+项目使用 Rust 2024，目标平台为 Windows。日常使用、迁移步骤及命令示例见 [README](README.md)。
 
-## 项目概览
+## 操作入口与边界
 
-工具提供两个前端入口，共享同一核心库：
+| 层次 | 入口 | 职责 |
+| --- | --- | --- |
+| 前端 | [CLI](src/main.rs)、[TUI](src/ui/tui/app.rs)、[GUI](src/ui/gui/app.rs) | 收集参数、展示状态、执行回调及输出日志 |
+| 操作 | [ops](src/ops.rs)、[execution](src/ops/execution.rs) | 解析路径、安排进程策略、提交补丁计划、返回日志 |
+| 补丁 | [patches](src/patches/mod.rs) | 按功能识别输入，生成预期结果，检查备份及兼容性 |
+| 安装和文件 | [install](src/install/mod.rs)、[文件事务](src/install/transaction.rs) | 版本定位、原子写入、备份、失败回滚 |
+| 基础设施 | [infra](src/infra/mod.rs) | 字节定位、PE 和 .NET 元数据、注册表、Windows 服务 |
 
-| 产物 | 入口 | 说明 |
-|---|---|---|
-| `MiPCM_GUI_v*.*.*.exe` | `src/ui/gui/app.rs` | Slint 图形界面，支持选择本地安装包或输入下载地址 |
-| `MiPCM_CLI_v*.*.*.exe` | `src/main.rs` | clap 命令行；无参数启动 ratatui 交互界面 |
+`MiPCM_CLI` 无参数时运行 TUI，有参数时交给 clap。`MiPCM_GUI` 是独立的 Slint 程序。CLI、TUI 和 GUI 都通过 [installation_status](src/ops/status.rs) 获取状态。每次刷新使用同一个版本目录生成状态文本、控制中心入口、摄像头及旧代理还原选项。
 
-核心库 (`src/lib.rs`) 将各模块聚合为 `ops` 层的高层操作，确保两个前端调用完全相同的逻辑。
+GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二次操作。GUI 忽略操作期间的关闭请求，操作结束后可以再次关闭。TUI 在终端读写失败时先恢复光标和键盘模式，再等待后台操作结束。终端的完整日志按显示宽度换行，确认框放不下全部内容时需要先放大终端。
 
-## 总体设计
+启动和只读状态查询不会批量关闭进程。写入操作先解析目标并检查兼容性，再由 `PatchOp` / `run_patch` 根据目标决定进程处理方式。普通文件操作遇到访问冲突可以重试一次。`--no-kill` 禁止自动关闭进程和管理互联服务。只读子命令不主动请求运行时提权，Release 可执行文件仍带管理员清单。
 
-工具自动探测 `XiaomiPCManager`、小米互联 / 互联互通（`PcContinuity` / `HyperConnect`）与超级小爱（`XiaoaiAgent`）的最新安装版本：
+## 目录和版本
 
-- **XiaomiPCManager**（完整版）：位于 `C:\Program Files\MI\XiaomiPCManager`，支持所有补丁功能。工具启动时自动关闭其相关进程。工具截取版本目录名（如 `6.0.2.19`）并按数值判断版本：**≥ 6.0** 时各功能组件位于 `<版本目录>\MiSmartShare`，旧版组件直接在版本目录下；`msimg32.dll` 始终与 `XiaomiPCManager.exe` 同在版本目录。6.0 及以上版本不再需要摄像头弹窗补丁。
-- **PcContinuity**（小米互联）：位于 `C:\Program Files\MI\PcContinuity`，目前**仅支持地区伪装**。
-- **HyperConnect**（小米互联互通 2.0）：位于 `C:\Program Files\MI\HyperConnect`，原生互联 DLL 在版本目录下的 `resources\native-interconnect\win32` 子目录（`micont_rtm.dll`、`micont_service.exe` 等），同样**仅支持地区伪装**。
-- **XiaoaiAgent**（超级小爱）：位于 `C:\Program Files\MI\XiaoaiAgent`，工具从其子目录中选择版本号最高的目录，不对具体版本设置适配限制。
+[版本定位](src/install/manager.rs) 优先使用有效的 6.0 卸载项推导已安装版本目录，只读取路径。该目录必须是绝对路径，包含 `XiaomiPCManager.dll`。否则按安装根下的数值版本选取最新目录。明确指定 `--dll` 或 `--dir` 时，以该路径为准并执行对应功能的检查。
 
-小米互联 / 互联互通两个产品均不做启动时全量进程关闭（仅按功能关闭对应进程）。
+| 产品 | 控制中心 | 互联地区和组件目录 |
+| --- | --- | --- |
+| 管家 6.0 | `<版本>\XiaomiPCManager.dll` | `<版本>\MiSmartShare` |
+| 旧版管家 | 旧摄像头组件为 `PcControlCenter.dll` | `<版本>` |
+| HyperConnect | 无 | `<版本>\resources\native-interconnect\win32` |
+| PcContinuity | 无 | `<版本>` |
 
-各补丁动作执行前按功能关闭对应进程作为兜底：
+组件路径和功能适配分开判断。6.0 及以上版本按 `MiSmartShare` 布局探测组件，控制中心仅对 6.0 系列开启自动适配。5.x 保留旧机型选择，即使目录里有同名 `XiaomiPCManager.dll`。其他尚未验证的版本不会自动套用任一机型策略。快捷键按顺序尝试版本根和组件目录中的 `dist\static\js\main.js`。超级小爱使用自己的版本探测和安装目录。
 
-| 补丁 | 关闭进程 |
-|---|---|
-| 地区伪装 | `micont_service.exe` |
-| 摄像头弹窗 | `XiaomiPcManager.exe` |
-| 鼠标快捷键 | `XiaomiPcManager.exe`、`XiaomiPcHost.exe` |
-| 音频流转 | `MiPCAudio.exe`、`MiPlayCastService.exe`、`MAFSvr.exe` |
-| 设备伪装 | `XiaomiPcManager.exe` |
-| 超级小爱 | `XiaoaiAgent.exe` |
+## 写入、备份和恢复
 
-补丁前自动备份原文件（文件名后追加 `.orig.bak`），所有补丁幂等且可还原。若 Patch/还原时遇到 access denied 错误（`os error 5`），会自动关闭对应进程并重试一次。
+1. [FileSnapshot](src/install/transaction.rs) 读取当前文件及已有的 `.orig.bak`。状态查询可以复用读入的数据，计划写入时才创建 `FileChange` 保存变更前后的内容。检测到歧义、不可识别版本或不匹配的原件时先停止。普通文件补丁会校验能否从备份重建当前状态，快捷键另有局部还原规则。
+2. [文件写入](src/install/files.rs) 使用同目录唯一临时文件，写完并同步后再发布。首次备份不覆盖已有原件。多文件补丁必须完成所有文件的预检和备份，才开始替换。
+3. 每次写入都会读回检查。后续文件或关联配置失败时，按相反顺序恢复本次操作前的内容。切换音频模式等操作失败时，这个内容可能已经是用户选择过的模式。
+4. 回滚前发现文件已被外部修改时，保留外部修改并报告错误。原始备份保留供后续核对和还原。单文件替换具有原子性，多文件与注册表操作依赖失败后的回滚，无法保证断电或强制结束进程后的整体原子性。
 
-修改 `Program Files` 下文件需管理员权限，release exe 内嵌 `requireAdministrator` manifest，双击启动即弹 UAC，运行时仍保留提权兜底。可通过环境变量 `MIPCM_NO_ELEVATE=1` 跳过运行时提权兜底（但 Release manifest 强制提权不会被跳过）。
+`.orig.bak` 与其他工具的 `.bak` 分开管理。如果旧工具已经修改文件且本工具没有可靠的原件，请先使用原工具还原。软件升级后不要沿用其他版本的备份。替换后的文件可能无法通过厂商原始数字签名校验。
 
-## 补丁一：LocaleSpoof（地区伪装）
+## 6.0 控制中心和互联地区
 
-**目标**：`micont_rtm.dll`（原生 PE64）
+两项功能的思路来自 [Gosoki 的 6.0 方案](https://github.com/Gosoki/xiaomi-pcmanager-patch/tree/9587461b101b853a49cfe9ed4ec70027fad39819)。许可和来源保留在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，可通过 `licenses` 或 GUI 的「第三方许可」查看。实现使用 Rust，无需另外运行上游脚本。
 
-**原理**：该 DLL 原本读取 `HKCU\Control Panel\International\Geo\Name`（系统真实地区）。对比作者提供的 `Original` 与 `Patched` 发现全文件仅 4 字节差异，集中在一处宽字符串：紧邻 `...International\Geo\0` 之后的值名 `Name` 被改为 `XCN`。
+### 控制中心功能解锁
 
-| 文件偏移 | Original (UTF-16LE) | Patched (UTF-16LE) |
-|---|---|---|
-| `Geo\0` 之后 | `N a m e \0`（`4E00 6100 6D00 6500 0000`） | `X C N \0 \0`（`5800 4300 4E00 0000 0000`） |
+[控制中心模块](src/patches/control_center/mod.rs) 使用 [PE 解析器](src/infra/pe.rs) 和 [.NET 元数据模块](src/infra/dotnet.rs) 读取 PE32、PE32+ 纯 IL 程序集。它检查唯一的 `DeviceModelConfig` 类型，选择签名为 `static bool Is*Supported(string)` 的支持判断方法，并把可识别的方法体等长改为返回真。没有硬编码具体方法数或固定偏移。
 
-于是程序改读同一注册表键下的 `XCN` 值；工具再向该键写入 `XCN=CN`，程序便读到地区 `CN`，而系统真实 `Name` 保持不变。
+遇到异常处理段、未知签名、非目标方法共享的方法体等情形时，输出跳过原因。重复目标类型、无可用方法、ReadyToRun 等不兼容输入不写回。`status` 汇总显示判断项名称和状态，`control-center status` 同时给出方法名和跳过原因。实际功能仍受硬件、驱动、依赖组件及服务状态影响。
 
-**实现**：以宽字符串 `Geo\0` 作锚点，把其后 10 字节的 `Name\0\0` 等长替换为 `XCN\0\0`（不移位、不依赖偏移）。本工具输出与作者黄金参考 `micont_rtm.patched.dll` 逐字节一致（已验证）。
+6.0.2.47 的只读检查识别出触控板安装引导、人像居中、AI 降噪、智能跟踪拾音、字幕转录、NFC 分享和控制中心智能跟踪入口这 7 个判断项。智能跟踪的两个判断分别涉及功能和入口。[名称映射](src/ops/control_center.rs) 只用于显示，未知名称保留原方法名。判断项的数目随版本变化，不能直接推算可用功能数。
 
-**自动探测**：优先使用 `XiaomiPCManager` 的最新版本；如未找到可用目标，则使用小米互联 / 互联互通（`HyperConnect` 优先，`PcContinuity` 兜底）的最新版本。`HyperConnect` 2.0 的 DLL 位于版本目录的 `resources\native-interconnect\win32` 子目录，工具会自动定位（已针对 2.0.0.429 验证特征仍命中）。
+6.0 的「功能解锁」不使用旧机型表、`SpoofDevice` 或旧设备代理。旧版本残留的文件只有与本工具内置代理内容相符时才显示独立还原选项。应用控制中心补丁不会连带更新互联地区。
 
-**命令行选项**：
-- `--region`：指定地区值，默认 `CN`
-- `--no-registry`：不写入地区注册表值
-- `--no-kill`：不自动关闭相关进程
+### 互联地区
 
-代码：[`src/patches/locale/mod.rs`](src/patches/locale/mod.rs)
+[地区模块](src/patches/locale/mod.rs) 在 `6.0.x.y\MiSmartShare\micont_rtm.dll` 中检查唯一、以 NUL 结束的 UTF-16LE 路径 `Control Panel\International\Geo`。它将读取路径换到 `Software\MI\micont\GeoOverride`，保留文件长度和原值名 `Name`。旧版管家和独立互联沿用 `XCN` 值名。已应用旧版 `XCN` 的 6.0 需要先还原，避免两套设置叠加。
 
-> 实现思路：感谢 Coolapk@Na1veMagic
+- `--region` 接受两个 ASCII 字母，去掉两端空格并转为大写。地区应与手机一致。
+- [地区配置](src/patches/locale/settings.rs) 对当前用户和 `HKEY_USERS\S-1-5-18` 的专用路径分别记录原有值与最近写入值。恢复时区分原值缺失、空字符串和已有字符串。原 Windows 地区值 `Geo\Name` 保持不变。
+- [注册表批处理](src/infra/registry.rs) 在每步写入前后检查值。外部改动和记录冲突会阻止覆盖。`--no-registry` 跳过配置写入和清理，状态可能显示「部分应用」。
+- [服务管理](src/infra/service.rs) 通过 Windows SCM 处理 `micont_service`。仅在 6.0 的文件或设置需要变更且服务原先运行时停止并恢复它。服务恢复失败会触发注册表和文件回滚，再尝试按原配置启动服务。不改服务启动类型、依赖和登录任务。
 
-## 补丁二：AutoCloseCameraToast（精准抑制摄像头弹窗）
+## 其他补丁
 
-**目标**：`PcControlCenter.dll`（.NET / WinUI 托管程序集）
+### 旧版摄像头提示
 
-经反编译与资源解析（`makepri dump`）确认：「请确认摄像头状态」弹窗（资源键 `CameraCheckStateTitle`，内容为「摄像头暂不可用，点击确定打开设备管理器…」）只在相机协同服务 `SynergyUIService` 的相机异常回调 `ICameraCooperationWrapperUI.ExceptionCallback(CameraExceptionId exception_id, …)` 收到 `kLOCAL_CAMERA_DISABLED`（枚举值 3，本机摄像头被误判为禁用）时才弹出。
+[摄像头模块](src/patches/camera/mod.rs) 只在旧版 `PcControlCenter.dll` 中处理相机协同服务 `SynergyUIService` 的 `ExceptionCallback`。针对 `kLOCAL_CAMERA_DISABLED` 的误报提前返回，保留权限提示、设备占用、连接断开等其他异常处理。6.0 起不再需要此补丁，自动探测和前端均按版本判断。
 
-因此本补丁在该方法体最前面注入一段等价于：
+[共享元数据读取](src/infra/dotnet.rs) 提供 `MethodDef` 的 RVA 和字段位置。[方法体模块](src/patches/camera/dotnet/method_body.rs) 处理方法头和异常处理区间。旧版摄像头的改动需要额外空间，使用 [PE 模块](src/infra/pe.rs) 的 `.mipatch` 节和校验和更新逻辑。6.0 控制中心使用等长写入，不追加这个节。
 
-```csharp
-if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
-    return;
-```
+### 鼠标快捷键
 
-的 IL 守卫：只屏蔽这一个误报，保留权限提示、摄像头被占用、连接断开等其它有用提示；蓝牙、来电、耳机、通用 Toast 以及虚拟摄像头的设备状态逻辑全部不受影响。
-
-### 为什么用「重定位」而非元数据改写
-
-注入需要的字符串/常量（枚举值 3 是 IL 立即数）无需向元数据堆新增任何条目，所以避开了「纯 Rust 元数据写库无法回写大型 WinRT 程序集」的难题。由于注入使方法体增长、无法原地扩展，工具的做法是：
-
-1. 纯 Rust 解析 ECMA-335 元数据，按「类型名 + 方法名后缀」定位 `MethodDef`，取得方法体 RVA 与 RVA 字段的文件偏移（[`src/patches/camera/dotnet/metadata.rs`](src/patches/camera/dotnet/metadata.rs)）。
-2. 解析方法体（fat/tiny 头、EH 段），在 IL 前拼接 5 字节守卫 `ldarg.1; ldc.i4.3; bne.un.s +1; ret`，必要时整体修正 EH 偏移（[`src/patches/camera/dotnet/method_body.rs`](src/patches/camera/dotnet/method_body.rs)）。
-3. 追加一个新节 `.mipatch` 写入新方法体，丢弃失效的 Authenticode 证书、维护 `SizeOfImage`、重算 PE 校验和，并把 `MethodDef.RVA` 改指到新节（[`src/infra/pe.rs`](src/infra/pe.rs)）。
-
-**验证**：补丁后程序集可被 ILSpy 正常反编译，`ExceptionCallback` 反编译结果即为上述守卫；PE 结构、元数据、方法体头部（codesize/maxstack/局部签名）均合法；重复执行幂等。
-
-代码：[`src/patches/camera/mod.rs`](src/patches/camera/mod.rs)、[`src/patches/camera/dotnet/`](src/patches/camera/dotnet/)、[`src/infra/pe.rs`](src/infra/pe.rs)
-
-## 补丁三：鼠标快捷键（含两个侧键）
-
-**目标**：`dist/static/js/main.js`（小米电脑管家设置页的压缩 Web 资源）
-
-快捷键配置链路由三层组成：设置页通过 `hot_key` 字段提交由 `+` 分隔的按键名；`XiaomiPcManager.dll` 中的 `JsSetShareDesktopHandler` / `JsSetSearchFileHandler` 将其拆成最多三个字符串并交给 `MiSmartShareClrWrapper`；`MiScreenShare.exe` 中可见配置路径 `Software\Timi Personal Computing\MiScreenShare\ShortCutKey` 以及 `go_back`、`go_home`、`switch_task`、`open_clipboard`、`open_ai_search` 等动作名。实际快捷键值并非安装目录中的 INI 配置。
-
-快捷键设置组件原本只在 `onMouseDown` 中处理中键和右键，分别向后端写入 `MMouseButtonDown` 与 `RMouseButtonDown`；“打开搜索”一项还通过 `disableMiddleKey` / `disableRightKey` 禁用了这两种输入。鼠标前进、后退侧键对应的浏览器 `MouseEvent.button` 值为 3、4，但原设置页未处理。
-
-对 5.8.0.95 的原生程序分析确认，`MiScreenShare.exe` 已包含并处理 `XMouseButtonDown` 与 `XMouseButtonDown2`。因此补丁只需补齐设置页映射：
+[快捷键模块](src/patches/hotkey/mod.rs) 修改设置页接收鼠标事件的映射。它识别打包工具生成的不同回调名称，支持没有搜索禁用开关的版本。左键保留为输入框聚焦操作。
 
 | 鼠标输入 | 配置值 |
 |---|---|
@@ -108,204 +82,51 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 | 侧键 1（后退） | `XMouseButtonDown` |
 | 侧键 2（前进） | `XMouseButtonDown2` |
 
-补丁还解除“打开搜索”对中键和右键的界面禁用。左键用于聚焦输入框且底层没有对应快捷键配置值，因此不纳入补丁。实现使用两组唯一文本特征，不依赖固定文件偏移；版本结构不匹配时会拒绝写入。原始 `main.js` 自动保存为 `.orig.bak`，重复应用幂等，还原时直接恢复备份。
+应用前要求事件处理片段唯一且可识别。还原时先核对原始回调结构和搜索开关的存在性，再依据备份撤销本工具新增的映射和开关改动。备份中原有的侧键设置和脚本中不相关的改动均保留。缺少备份时停止，不写入脚本。
 
-代码：[`src/patches/hotkey/mod.rs`](src/patches/hotkey/mod.rs)
+### 音频流转
 
-## 补丁四：MiPCAudio 音频流转「无线 / 有线」模式
+[音频模块](src/patches/audio/mod.rs) 让 `MiPCAudio.exe` 和 `idmruntime.dll` 的三个网卡选择位置使用一致的接口类型，避免 Lyra 和 IDM 各自发布不同网卡的设备身份。
 
-**目标**：`MiPCAudio.exe` + `idmruntime.dll`（均为原生 PE）
+| 模式 | 接口类型 | 本地子网路由 |
+| --- | --- | --- |
+| `wifi` | 无线 | 默认尝试为 Wi-Fi 本地 IPv4 子网添加跃点为 1 的持久路由。用 `--no-wifi-local-route` 跳过 |
+| `lan` | 有线 | 尝试清理本工具记录的 Wi-Fi 子网路由 |
+| `audio revert` | 恢复两份原件 | 尝试清理本工具记录的路由 |
 
-**背景**：手机对电脑做音频流转，原本只有电脑用 WiFi 作主连接时可用；想走有线 LAN 时，旧做法（IDA 把 `MiPCAudio.exe` 里 `cmp [r9+0x64], 0x47` 的 `0x47` 改成 `0x06`）虽能启用有线，却会出现重复设备。
+两块网卡在同一子网时，发现设备和建立媒体会话可能选中不同接口。[路由模块](src/patches/audio/route.rs) 只针对 Wi-Fi 本地前缀，不替换默认路由，不接管用户已有的路由。记录写入失败时尝试撤销新建路由。即使首次选择的模式与文件当前状态一致，工具也会保存两份原件，方便以后连同路由一起还原。
 
-**根因（经反汇编 + 运行日志确认）**：电脑同时通过两套机制把自己发布为音频目标：`Lyra/netbus`（type8）与 `IDM`（type2，`idmruntime.dll`）。两套的设备身份都取自「某张网卡的 MAC」，而选网卡的判定 `IfType == IF_TYPE_IEEE80211(0x47, WiFi)` 一共有三处：
+## 安装与卸载
 
-| 二进制 | 指令块特征 | 角色 |
-|---|---|---|
-| `MiPCAudio.exe` | `41 83 79 64 47 75` | Lyra `GetMacIp`（type8 身份） |
-| `idmruntime.dll` | `41 83 7e 64 47 0F 85` | IDM「get WiFi Adapter MAC」（type2 身份） |
-| `idmruntime.dll` | `83 7b 64 47 75` | IDM 另一条取 MAC 路径 |
+[产品操作](src/ops/product.rs) 处理安装来源、安装目录共存检查和结果提示。安装包发现与安装策略分开处理。当前安装包命名限制及计划调整见 [TODO](TODO.md)。
 
-只要三处一致，手机就把两套合并为单设备；旧补丁只改了第一处，导致三处身份分歧，进而出现重复设备。`0x06` 只是「以太网类型」并非「当前活跃网卡」，而 Windows 没有可直接读取的「活跃出口网卡」字段（需遍历比较 `Ipv4Metric`，无法等长替换实现）。
+- 管家 6.0、混合版本号和版本不明确的安装包由 [安装模块](src/install/pc_manager_installer.rs) 普通启动。管家安装器返回 PID 只表示启动成功。明确识别的旧版和独立互联保留[原有兼容流程](src/patches/legacy_installer.rs)。失败时按本次操作前的内容恢复，恢复失败时保留已有备份。
+- 超级小爱使用独立安装器。临时文件恢复与安装后的目录探测分开，程序会在安装器退出后重新检查目标目录。相关维护仍使用 `xiaoai` 子命令。
+- [产品卸载](src/uninstall/mod.rs) 先生成 `UninstallPlan` 供用户确认。执行前重新核对产品和版本目录，发现变化则中止。执行后核对主卸载器的退出结果及卸载器文件是否已移除。用户取消、非零退出或无法确认主卸载完成时终止后续清理。对子产品分别检查卸载结果，并保留无关产品的数据。服务和目录清理失败时合并报告异常项。MSIX 卸载是单独操作。
 
-**方案**：把三处统一改为同一介质，由用户按接入方式二选一：
+## 构建与测试
 
-- `--mode wifi`：三处 = `0x47`（等同出厂，单设备、走 WiFi）
-- `--mode lan`：三处 = `0x06`（统一以太网，单设备、走有线）
+Windows 上使用支持 Rust 2024 的稳定版工具链和 MSVC 构建工具。完整版测试会用 Windows .NET Framework 的 `csc.exe` 在临时目录编译测试程序集。产物位于 `target\release`。只构建 CLI 时无需编译 Slint 界面。
 
-### 双网卡同网段的媒体会话路由
-
-仅替换上述三处会让广播身份使用有线 MAC，但实际 WFD 音频会话由 `MiPlayCastService.exe` 子进程建立。抓取日志可见故障场景已完成发现、认证与 `SETUP`，PC 发出 `PLAY` 后手机立刻发送 `wfd_trigger_method: TEARDOWN`，且没有 RTP 音频包。根因是有线与 Wi-Fi 同时在线且同一 IPv4 子网时，Windows 因有线跃点更低，令该会话从有线接口出站，手机发现身份与媒体接口不一致而拒绝播放。
-
-因此 `audio apply --mode lan` 默认会新增一条由工具记录和管理的 **持久 Wi-Fi 本地子网路由**（路由跃点为 1）。它只匹配 Wi-Fi 的本地 IPv4 前缀；互联网默认路由继续按用户原有的有线跃点选择。切回 `--mode wifi` 或执行 `audio revert` 会只删除本工具创建的该条路由。必要时可用 `--no-wifi-local-route` 关闭此行为。
-
-定位采用指令块特征（含其后的 `jne`，保证唯一）而非硬编码偏移，已在版本升级（5.8.0.14 -> 5.8.0.74）后验证仍精确命中。等长字节替换、幂等、可还原；WiFi 态输出与出厂逐字节一致。
-
-**命令行选项**：
-- `--mode wifi|lan`：选择网络介质
-- `--no-wifi-local-route`：有线广播时不添加 Wi-Fi 本地子网优先路由
-- `--no-kill`：不自动关闭相关进程
-
-代码：[`src/patches/audio/mod.rs`](src/patches/audio/mod.rs)
-
-## 补丁五：设备伪装（DeviceSpoof）
-
-**目标**：在 `XiaomiPcManager.exe` 同目录释放代理 `msimg32.dll` + 写入注册表机型。
-
-**原理**：利用 DLL 搜索顺序，同目录的 `msimg32.dll` 优先于系统目录被加载。该代理 DLL 读取 `HKCU\Software\SmartSharePatch\SpoofDevice` 的机型代号并据此伪装本机型号。
-
-**实现**：`msimg32.dll` 已通过 `include_bytes!` 内嵌进编译产物（`src/patches/device/dlls/msimg32.dll`），应用时直接释放到版本目录，无需附带文件；同时写入注册表机型代号。还原时删除该 DLL 并移除注册表项（若原目录本就存在同名文件，则在应用时备份、还原时恢复）。
-
-**机型列表**（亦可 `--model` 自定义任意代号）：
-
-机型代号与名称统一维护在 [`src/devicelist/devicelist.yaml`](src/devicelist/devicelist.yaml)，`device_list` 下的每个键即一个机型代号：
-
-```yaml
-device_list:
-  TM2425: 'Redmi Book Pro 14 (2026)'
-  TM2424: 'Xiaomi Book Pro 14 (2026)'
+```powershell
+cargo fmt --all -- --check
+cargo check --locked --lib --bin MiPCM_CLI --bin MiPCM_GUI
+cargo check --locked --no-default-features --features cli --bin MiPCM_CLI
+cargo check --locked --no-default-features --features gui --bin MiPCM_GUI
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --release --bin MiPCM_CLI --bin MiPCM_GUI
 ```
 
-新增机型只需在该层追加一行 `  CODE: '机型名'` 并重新编译，CLI 默认值、GUI / TUI 预置列表会自动同步；列表首项为默认机型。完整列表以该 yaml 为准。
+- [控制中心集成测试](tests/control_center.rs) 从 [C# 样本](tests/fixtures/ControlCenter.cs) 生成 AnyCPU 和 x64 程序集。分别模拟含 6 项和 7 项判断的版本，检查跳过不兼容方法、重复应用、备份冲突和精确还原。样本中的方法数不是对厂商版本的假设。CLI 测试使用临时目录、`--no-kill` 和地区命令的 `--no-registry`。
+- [地区测试](src/patches/locale/tests.rs) 和 [服务测试](src/infra/service.rs) 使用内存配置和模拟服务。测试包括地区切换、原值缺失、配置冲突、部分写入失败、服务原先停止及重启失败。
+- [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MiPCM_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
+- 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。
 
-**命令行选项**：
-- `--model`：指定伪装机型，默认取机型表首项
-
-代码：[`src/devicelist/mod.rs`](src/devicelist/mod.rs)（机型表解析）、[`src/patches/device/mod.rs`](src/patches/device/mod.rs)（代理 DLL 与注册表）
-
-> DLL 来源：@ChsBuffer
-
-## 安装小米电脑管家
-
-安装入口仅在未检测到 `PcContinuity` 时可用（官方不允许两者同时安装）。工具优先扫描 Patcher 可执行文件同目录的 `*_XiaomiPCManager_*.exe`；找到一个时直接使用，找到多个时请用户选择。如未找到，则提示输入 HTTP(S) 网址或本地 `.exe` 路径。
-
-启动安装包前，工具会在安装包同目录临时准备 `msimg32.dll`，写入默认伪装机型，然后挂起启动安装器、注入代理并旁路系统版本与机型检查。
-
-安装流程本身不会改动实机安装目录。安装完成后如需设备伪装，请单独执行「设备伪装」功能（见补丁五），由它把 `msimg32.dll` 释放到含 `XiaomiPCManager.exe` 的版本目录；该目录是主程序所在目录，与 6.0 起的 `<版本目录>\MiSmartShare` 组件目录不同。
-
-**URL 下载**：调用 Windows PowerShell `Invoke-WebRequest`，URL 通过子进程环境变量传入（不拼接到 PowerShell 脚本中）。下载先写入 `.download.tmp` 临时文件，成功后再重命名，避免保留不完整安装包。
-
-**命令行选项**：
-- `--installer <exe>`：显式指定安装包路径
-- `--url <url>`：通过 HTTP(S) 下载安装包
-
-## 安装超级小爱并注入补丁
-
-超级小爱安装流程复用通用的安装包查找、下载、目录探测、原子写入和备份能力，但使用独立的 `userenv.dll`，不会复用小米电脑管家的 `msimg32.dll`。
-
-超级小爱安装器仅接受以下两个文件名（不区分大小写）；本地自动查找也只匹配这两个名称：
-
-- `XiaoaiAgent_Setup.exe`
-- `s6bK_XiaoaiAgent_3.5.0.220_31444585.exe`
-
-文件名不用于推断最终安装版本。工具对超级小爱不设置具体版本限制；安装完成后才扫描 `C:\Program Files\MI\XiaoaiAgent\<版本目录>`，选择版本号最高的目录作为部署目标。
-
-安装流程如下：
-
-1. 保存安装包目录中原有 `userenv.dll` 的状态，并临时释放本工具内嵌的超级小爱专用 DLL。
-2. 启动安装器，跟踪安装器进程及其派生的安装进程，等待用户完成安装并关闭安装窗口；安装后自动启动、且位于 XiaoaiAgent 安装目录内的程序不计入安装器进程树等待。
-3. 无论安装成功或失败，都尝试将安装包目录恢复为操作前状态。
-4. 安装成功后探测实际版本目录，关闭正在运行的 `XiaoaiAgent`，再把专用 `userenv.dll` 部署到该目录。
-5. 输出重启提示；工具不会自行重启电脑。
-
-应用补丁时，若目标目录原本存在不同的 `userenv.dll`，会先保存为 `userenv.dll.orig.bak`；若原本不存在，则创建空的同名备份标记。还原时据此恢复原文件或删除本工具部署的 DLL，并且在文件内容不属于本工具时拒绝删除。重复应用会识别已部署状态并跳过写入。
-
-**命令行入口**：
-
-- `xiaoai install`：安装 Patcher 同目录中唯一一个已识别的超级小爱安装包
-- `xiaoai install --installer <exe>`：显式指定安装包
-- `xiaoai install --url <url>`：通过用户提供的 HTTP(S) 地址下载安装包
-- `xiaoai apply [--dir <版本目录>]`：向已安装目录部署补丁
-- `xiaoai revert [--dir <版本目录>]`：还原补丁
-
-代码：[`src/install/xiaoai_installer.rs`](src/install/xiaoai_installer.rs)、[`src/patches/ai/mod.rs`](src/patches/ai/mod.rs)、[`src/ops.rs`](src/ops.rs)
-
-## 本程序所做的操作
-
-所有探测、补丁、安装和还原操作均在本机执行。程序不会上传设备信息、补丁状态或文件内容；只有用户明确提供 HTTP(S) 安装包地址时，才会调用系统 Windows PowerShell 下载该文件。
-
-| 类型 | 程序行为 | 还原方式 |
-|---|---|---|
-| 安装目录与状态探测 | 枚举 `C:\Program Files\MI` 下受支持产品的版本目录，读取目标文件以判断补丁状态 | 只读，无需还原 |
-| 进程管理 | 应用或还原补丁前，按功能结束可能占用目标文件的相关进程 | 用户可重新启动对应程序；超级小爱按提示重启电脑 |
-| 地区伪装 | 修改 `micont_rtm.dll` 中读取的值名，并写入 `HKCU\Control Panel\International\Geo\XCN` | 从 `.orig.bak` 恢复 DLL，并删除 `XCN` 值 |
-| 摄像头弹窗 | 为 `PcControlCenter.dll` 追加 `.mipatch` 节并改写目标方法 RVA | 从 `.orig.bak` 恢复原 DLL |
-| 鼠标快捷键 | 修改 `dist/static/js/main.js`，捕获两个侧键并解除搜索项的中键/右键禁用 | 从 `main.js.orig.bak` 恢复原文件 |
-| 音频流转 | 等长修改 `MiPCAudio.exe` 与 `idmruntime.dll` 的三处网卡类型判断 | 从 `.orig.bak` 恢复原文件 |
-| 有线音频路由 | 在有线模式下按需创建 metric=1 的持久 Wi-Fi 本地子网路由，并在版本目录记录 `.mipcm_audio_wifi_route` | 只删除本工具有状态记录的路由和状态文件 |
-| 设备伪装 | 向小米电脑管家版本目录部署 `msimg32.dll`，并写入 `HKCU\Software\SmartSharePatch\SpoofDevice` | 恢复或删除代理 DLL，并删除注册表值 |
-| 超级小爱 | 安装时临时部署、随后恢复安装包目录中的 `userenv.dll`；安装后向实际版本目录部署该 DLL | 根据 `.orig.bak` 恢复原文件，或删除本工具部署的 DLL |
-| 安装包下载 | 把用户指定 URL 下载到 Patcher 目录的 `.download.tmp`，成功后再重命名为 `.exe`；不会覆盖已有目标 | 用户可自行删除已下载安装包 |
-| 产品卸载 | 经用户确认后运行产品自带卸载程序；相关入口还可删除已知服务、残留目录或 MiDrop Ext MSIX，并在需要时重启资源管理器 | 属于不可逆操作，执行前由界面要求确认 |
-
-除产品卸载外，补丁操作均以幂等和可还原为目标。对目标文件的持久写入使用同目录临时文件替换；若已有备份，程序保留首次备份，不覆盖原始副本。
-
-## GUI 实现
-
-GUI 使用 Slint 声明式界面构建。主要布局：
-
-- **安装状态区**：显示当前安装位置和各补丁状态
-- **补丁操作区**：应用 / 还原按钮，含机型选择下拉框和自定义输入
-- **安装区**：支持选择本地 `.exe` 安装包或输入下载地址，超级小爱安装任务在后台等待安装器完成
-- **日志区**：实时显示操作日志
-
-界面声明位于 `src/ui/app.slint`，Rust 侧事件与异步任务编排位于 `src/ui/gui/app.rs`。
-
-## 代码结构
-
-```
-src/
-├── lib.rs                       # 核心库入口，聚合各模块
-├── ops.rs                       # 高层操作（apply/revert/status/install）
-├── elevate.rs                   # 管理员提权兜底
-├── infra/                       # PE、字节、注册表、PowerShell 基础设施
-├── patches/
-│   ├── locale/mod.rs            # 地区伪装
-│   ├── camera/                  # 摄像头弹窗抑制与 .NET 方法体处理
-│   ├── hotkey/mod.rs            # 鼠标中键、右键与侧键快捷键
-│   ├── audio/mod.rs             # 音频流转与 Wi-Fi 本地路由
-│   ├── device/                  # 设备伪装及内嵌 msimg32.dll
-│   └── ai/                      # 超级小爱及内嵌 userenv.dll
-├── install/
-│   ├── mod.rs                   # 通用安装目录、进程和文件操作
-│   ├── pc_manager_installer.rs  # 小米电脑管家安装
-│   └── xiaoai_installer.rs      # 超级小爱安装
-├── uninstall/mod.rs             # MSIX 与产品卸载
-├── ui/
-│   ├── app.slint                # GUI 界面声明
-│   ├── gui/app.rs               # GUI 二进制入口与事件编排
-│   └── tui/                     # ratatui 终端 UI
-└── main.rs                      # CLI / TUI 统一入口
-```
-
-## 构建
-
-```text
-cargo build --release
-cargo test
-```
-
-release 产物路径：
-- `target/release/MiPCM_CLI.exe`
-- `target/release/MiPCM_GUI.exe`
-
-release 产物会嵌入 `resources/mipcm_patch.exe.manifest` 与 `resources/mipcm_gui.exe.manifest`，其中声明 `requestedExecutionLevel=requireAdministrator`。因此从资源管理器双击 exe 时，Windows 会在程序启动前弹出 UAC。
-
-构建时 `src/patches/device/mod.rs` 与 `src/patches/ai/mod.rs` 分别通过 `include_bytes!` 内嵌 `src/patches/device/dlls/msimg32.dll` 和 `src/patches/ai/dlls/userenv.dll`，两个文件均需存在。
-
-可通过 `MIPCM_SKIP_GUI_MANIFEST=1` 跳过 GUI manifest 嵌入（使用 `mipcm_gui_test.rc`，不强制管理员，便于本机无 UAC 冒烟测试）。
-
-**构建配置**（`Cargo.toml` release profile）：
-
-| 选项 | 值 | 说明 |
-|---|---|---|
-| `opt-level` | `z` | 优化体积 |
-| `lto` | `true` | 链接时优化 |
-| `strip` | `true` | 剥离调试符号 |
-| `panic` | `abort` | 减少 unwind 代码 |
+6.0.2.47 本地检查限于读取控制中心判断项和确认地区特征，未向实际安装写入补丁。6.0.0.39 的实机结果和 6.0.2.30 的离线记录来自 Gosoki 上游。Rust 版本实机验收仍需分别检查控制中心入口、驱动功能、剪贴板双向传输、服务运行状态及还原后的文件。
 
 ## 致谢
 
-- Coolapk @Na1veMagic：地区伪装实现思路
-- @ChsBuffer：设备伪装所用 `msimg32.dll`
+- Coolapk @Na1veMagic 提供了地区伪装的实现思路。
+- @ChsBuffer 提供了设备伪装使用的 `msimg32.dll`。
 - 感谢提供超级小爱专用 `userenv.dll`、整理安装补丁教程并完成实机验证的社区用户
