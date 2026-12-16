@@ -35,20 +35,22 @@ pub fn camera_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
 
 pub fn locale_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
     let path = resolve_locale_dll(dll)?;
-    Ok(vec![
-        format!("目标：{}", path.display()),
-        describe_locale(&path)?,
-    ])
+    let mut lines = vec![format!("目标：{}", path.display())];
+    lines.extend(describe_locale(&path)?);
+    Ok(lines)
 }
 
-fn describe_locale(path: &Path) -> Result<String> {
+fn describe_locale(path: &Path) -> Result<Vec<String>> {
     let status = locale::current_state(path)?;
-    Ok(format!(
-        "  {}：{}  {}",
+    let mut lines = vec![format!(
+        "  {}：{}",
         status.strategy.label(),
-        status.state.label(),
-        status.detail
-    ))
+        status.state.label()
+    )];
+    if !status.detail.is_empty() {
+        lines.push(format!("    {}", status.detail));
+    }
+    Ok(lines)
 }
 
 /// 各功能在打补丁前需要关闭的进程（不含扩展名）。补丁后由用户手动重新打开。

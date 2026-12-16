@@ -76,7 +76,6 @@ pub fn status_lines() -> Vec<String> {
 pub fn installation_status() -> InstallationStatus {
     let mut status = InstallationStatus::default();
     let out = &mut status.lines;
-    out.push("== 小米电脑管家 / 超级小爱补丁状态 ==".to_string());
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();
     let xiaoai_root = install::find_xiaoai_root();
@@ -85,12 +84,12 @@ pub fn installation_status() -> InstallationStatus {
         return status;
     }
     if let Some(root) = manager_root {
-        out.push(String::new());
-        out.push("-- XiaomiPCManager (全功能)--".to_string());
         push_full_installation_status(&root, out, &mut status.features);
     }
     if let Some(root) = continuity_root {
-        out.push(String::new());
+        if !out.is_empty() {
+            out.push(String::new());
+        }
         out.push("-- 小米互联 / 互联互通（HyperConnect / PcContinuity，仅地区伪装）--".to_string());
         out.push(format!("安装根目录：{}", root.display()));
         match install::latest_version_dir(&root) {
@@ -105,7 +104,9 @@ pub fn installation_status() -> InstallationStatus {
         }
     }
     if let Some(root) = xiaoai_root {
-        out.push(String::new());
+        if !out.is_empty() {
+            out.push(String::new());
+        }
         out.push("-- 超级小爱 --".to_string());
         out.push(format!("安装根目录：{}", root.display()));
         match xiaoai_installer::latest_version_dir(&root) {
@@ -129,82 +130,111 @@ pub fn installation_status() -> InstallationStatus {
 }
 
 fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &mut Features) {
-    out.push(format!("安装根目录：{}", root.display()));
-    match install::manager_version_dir(root) {
-        Ok(version) => {
-            *features = Features::for_manager(&version);
-            let is_v6 = install::is_v6_or_newer(&version);
-            let component = install::component_dir(&version);
-            out.push(format!("当前版本目录：{}", version.display()));
-            out.push(format!(
-                "组件目录：{}（{}）",
-                component.display(),
-                if is_v6 {
-                    "6.0+ MiSmartShare 布局"
-                } else {
-                    "旧版布局"
-                }
-            ));
-            push_locale_status(&component.join(locale::TARGET_DLL), out);
-            if install::is_manager_60(&version) {
-                let path = version.join(crate::patches::control_center::TARGET_DLL);
-                match super::describe_control_center(&path, false) {
-                    Ok(lines) => out.extend(lines),
-                    Err(e) => out.push(format!("  控制中心读取失败：{e:#}")),
-                }
-            }
-            if is_v6 {
-                out.push("  摄像头弹窗补丁：6.0 及以上版本不再需要".to_string());
-            } else {
-                let state = camera::current_state(&component.join(camera::TARGET_DLL))
-                    .map(|s| s.label().to_owned())
-                    .unwrap_or_else(|e| format!("读取失败：{e}"));
-                out.push(format!("  摄像头弹窗补丁：{state}"));
-            }
-            let hotkey_state = if let Some(hotkey_path) = hotkey_file_for_version(&version) {
-                hotkey::current_state(&hotkey_path)
-                    .map(|state| state.label().to_string())
-                    .unwrap_or_else(|error| format!("读取失败：{error}"))
-            } else {
-                "目标文件不存在".to_string()
-            };
-            out.push(format!("  鼠标快捷键: {hotkey_state}"));
-            out.push("  -- 音频流转广播模式 --".to_string());
-            for (file, state) in audio::current_state(&component) {
-                out.push(format!("     {file}: {state}"));
-            }
-            out.push(format!(
-                "     Wi-Fi 本地路由: {}",
-                audio::wifi_route_state(&component)
-            ));
-            if features.device != DeviceSupport::Legacy {
-                if features.device == DeviceSupport::RestoreOnly {
-                    out.push("  检测到旧机型代理，可用 device revert 还原。".into());
-                }
-                return;
-            }
-            out.push("  -- 设备伪装（版本目录） --".to_string());
+    let version = match install::manager_version_dir(root) {
+        Ok(path) => path,
+        Err(error) => {
+            out.push(format!("小米电脑管家版本不可用：{error}"));
+            out.push(format!("安装根目录：{}", root.display()));
+            return;
+        }
+    };
+    *features = Features::for_manager(&version);
+    let series = install::ManagerSeries::from_dir(&version);
+    let component = install::component_dir(&version);
+    let number = version.file_name().unwrap_or_default().to_string_lossy();
+    out.push(format!("XiaomiPCManager {number}"));
+    push_locale_status(&component.join(locale::TARGET_DLL), out);
+    if series == install::ManagerSeries::V6_0 {
+        let path = version.join(crate::patches::control_center::TARGET_DLL);
+        match super::describe_control_center(&path, false) {
+            Ok(lines) => out.extend(lines),
+            Err(e) => out.push(format!("  控制中心读取失败：{e:#}")),
+        }
+    }
+    if features.camera {
+        let state = camera::current_state(&component.join(camera::TARGET_DLL))
+            .map(|s| s.label().to_owned())
+            .unwrap_or_else(|e| format!("读取失败：{e}"));
+        out.push(format!("  摄像头弹窗补丁：{state}"));
+    }
+    let hotkey_state = if let Some(hotkey_path) = hotkey_file_for_version(&version) {
+        hotkey::current_state(&hotkey_path)
+            .map(|state| state.label().to_string())
+            .unwrap_or_else(|error| format!("读取失败：{error}"))
+    } else {
+        "目标文件不存在".to_string()
+    };
+    out.push(format!("  鼠标快捷键: {hotkey_state}"));
+    out.push("  -- 音频流转广播模式 --".to_string());
+    for (file, state) in audio::current_state(&component) {
+        out.push(format!("     {file}: {state}"));
+    }
+    out.push(format!(
+        "     Wi-Fi 本地路由: {}",
+        audio::wifi_route_state(&component)
+    ));
+    match features.device {
+        DeviceSupport::Legacy => {
             let (dll_ok, model) = device::current_state(&version);
             out.push(format!(
-                "     msimg32.dll: {} | 注册表机型: {}",
+                "  设备伪装：{} | 注册表机型：{}",
                 if dll_ok { "已就位" } else { "未就位" },
                 model.unwrap_or_else(|| "未设置".to_string())
             ));
         }
-        Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
+        DeviceSupport::RestoreOnly => {
+            out.push("  检测到旧机型代理，可用 device revert 还原。".into())
+        }
+        DeviceSupport::Unavailable => {}
+    }
+    if series == install::ManagerSeries::Unknown {
+        out.push("  该版本尚未确认机型和控制中心的兼容性。".into());
+    }
+    out.push(format!("安装根目录：{}", root.display()));
+    out.push(format!("当前版本目录：{}", version.display()));
+    if component != version {
+        out.push(format!("组件目录：{}", component.display()));
     }
 }
 
 fn push_locale_status(path: &Path, out: &mut Vec<String>) {
-    out.push(
-        super::describe_locale(path).unwrap_or_else(|error| format!("  地区状态不可读：{error:#}")),
-    );
+    match super::describe_locale(path) {
+        Ok(lines) => out.extend(lines),
+        Err(error) => out.push(format!("  地区状态不可读：{error:#}")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn v6_status_puts_version_and_both_features_before_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("XiaomiPCManager");
+        let version = root.join("6.0.2.47");
+        let component = version.join(install::MISMART_SHARE_REL);
+        fs::create_dir_all(&component).unwrap();
+        fs::write(version.join("XiaomiPCManager.dll"), b"unknown format").unwrap();
+        let mut out = Vec::new();
+        let mut features = Features::default();
+        push_full_installation_status(&root, &mut out, &mut features);
+        assert!(out[0].contains("6.0.2.47"));
+        assert!(out[1].contains("地区"));
+        let control = out.iter().take(4).find(|l| l.contains("控制中心")).unwrap();
+        assert!(control.contains("不兼容") && !control.contains("0/0"));
+        assert!(
+            out.iter()
+                .any(|line| line.contains(&version.display().to_string()))
+        );
+        assert!(
+            out.iter()
+                .any(|line| line.contains(&component.display().to_string()))
+        );
+        assert_eq!(features.device, DeviceSupport::Unavailable);
+        assert!(!features.camera);
+    }
 
     #[test]
     fn version_and_files_determine_visible_actions() {

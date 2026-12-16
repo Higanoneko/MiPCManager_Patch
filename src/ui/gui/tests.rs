@@ -77,7 +77,30 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             &app,
             ops::InstallationStatus {
                 features,
-                lines: vec!["XiaomiPCManager 6.0.2.30".into(), "MiSmartShare".into()],
+                lines: [
+                    "XiaomiPCManager 6.0.2.47",
+                    "  6.0 剪贴板地区覆盖：未应用",
+                    "    当前用户=未设置，系统服务=未设置",
+                    "  控制中心功能解锁：未应用（0/7 项）",
+                    "    未应用 · 触控板安装引导",
+                    "    未应用 · 人像居中",
+                    "    未应用 · AI 降噪",
+                    "    未应用 · 智能跟踪拾音",
+                    "    未应用 · 字幕转录",
+                    "    未应用 · NFC 分享",
+                    "    未应用 · 控制中心智能跟踪入口",
+                    "  鼠标快捷键: 未应用",
+                    "  -- 音频流转广播模式 --",
+                    "     MiPCAudio.exe: 无线 (WiFi)",
+                    "     idmruntime.dll: 无线 (WiFi)",
+                    "     Wi-Fi 本地路由: 未配置",
+                    r"安装根目录：C:\Program Files\MI\XiaomiPCManager",
+                    r"当前版本目录：C:\Program Files\MI\XiaomiPCManager\6.0.2.47",
+                    r"组件目录：C:\Program Files\MI\XiaomiPCManager\6.0.2.47\MiSmartShare",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
             },
         );
         assert!(app.get_control_center_supported());
@@ -85,6 +108,12 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(!app.get_camera_supported());
         assert_eq!(app.get_region(), "CN");
         snapshot(&app, &format!("v6-{name}"));
+        app.set_confirm_desc(format!("将卸载小米电脑管家\n\n版本目录：D:\\{}\\6.0.2.47\n包含主程序、AIService 和 MiService\n将清理相关服务和临时文件。\n\n此操作不可逆！", "Long-folder-name\\".repeat(10)).into());
+        app.set_show_confirm(true);
+        snapshot(&app, &format!("confirm-{name}"));
+        app.invoke_cancel_uninstall();
+        assert!(!app.get_show_confirm());
+        assert!(app.get_confirm_desc().is_empty());
         features.device = ops::DeviceSupport::RestoreOnly;
         show_status(
             &app,

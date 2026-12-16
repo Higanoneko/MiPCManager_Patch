@@ -54,12 +54,15 @@ fn check_name(method: &str) -> &str {
 
 pub(super) fn describe_control_center(path: &Path, show_methods: bool) -> Result<Vec<String>> {
     let status = control_center::current_state(path)?;
-    let mut lines = vec![format!(
-        "  控制中心功能解锁：{}（已应用 {}/{} 项）",
-        status.state.label(),
-        status.applied(),
-        status.checks.len()
-    )];
+    let mut summary = format!("  控制中心功能解锁：{}", status.state.label());
+    if !status.checks.is_empty() {
+        summary.push_str(&format!(
+            "（{}/{} 项）",
+            status.applied(),
+            status.checks.len()
+        ));
+    }
+    let mut lines = vec![summary];
     for check in status.checks {
         let state = if check.applied {
             "已应用"

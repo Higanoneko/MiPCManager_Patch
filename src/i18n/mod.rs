@@ -221,7 +221,7 @@ tr_table!(tr_zh, {
     "gui.op.xiaoai.install" => "安装超级小爱({path})",
 
     // ── GUI 警告 ──
-    "gui.warn.no_full" => "未检测到完整版 XiaomiPCManager\n摄像头/音频/设备伪装不可用. ",
+    "gui.warn.no_full" => "未检测到完整版小米电脑管家。安装完成后请刷新状态。",
     "gui.warn.recent_error" => "最近错误: ",
 
     // ── GUI 运行日志面板 ──
@@ -510,7 +510,7 @@ tr_table!(tr_en, {
     "gui.op.xiaoai.install" => "Install Super XiaoAI({path})",
 
     // ── GUI 警告 ──
-    "gui.warn.no_full" => "Full XiaomiPCManager not detected\nCamera / Audio / Device spoof unavailable.",
+    "gui.warn.no_full" => "Full XiaomiPCManager not detected. Refresh after installation.",
     "gui.warn.recent_error" => "Recent error: ",
 
     // ── GUI 运行日志面板 ──
