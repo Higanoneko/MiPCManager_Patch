@@ -18,6 +18,10 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 启动和只读状态查询不会批量关闭进程。写入操作先解析目标并检查兼容性，再由 `PatchOp` / `run_patch` 根据目标决定进程处理方式。普通文件操作遇到访问冲突可以重试一次。`--no-kill` 禁止自动关闭进程和管理互联服务。只读子命令不主动请求运行时提权，Release 可执行文件仍带管理员清单。
 
+### 函数式核心与执行边界
+
+3.0 混合使用函数式与命令式编程。核心判断以输入数据为依据，返回结果或错误。与系统交互的外层负责读取快照、持久化和失败恢复。以局域网互联为例，给定相同的服务快照、恢复记录和用户选项，[计划函数](src/patches/continuity/plan.rs) 会得出相同的配置差异和重启顺序，测试无需启动任何 Windows 服务。局部可变集合用于构造结果，界面事件循环、文件写入和 Windows API 调用仍是有状态操作。
+
 ## 目录和版本
 
 [版本定位](src/install/manager.rs) 优先使用有效的 6.0 卸载项推导已安装版本目录，只读取路径。该目录必须是绝对路径，包含 `XiaomiPCManager.dll`。否则按安装根下的数值版本选取最新目录。明确指定 `--dll` 或 `--dir` 时，以该路径为准并执行对应功能的检查。
@@ -61,7 +65,17 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 - `--region` 接受两个 ASCII 字母，去掉两端空格并转为大写。地区应与手机一致。
 - [地区配置](src/patches/locale/settings.rs) 对当前用户和 `HKEY_USERS\S-1-5-18` 的专用路径分别记录原有值与最近写入值。恢复时区分原值缺失、空字符串和已有字符串。原 Windows 地区值 `Geo\Name` 保持不变。
 - [注册表批处理](src/infra/registry.rs) 在每步写入前后检查值。外部改动和记录冲突会阻止覆盖。`--no-registry` 跳过配置写入和清理，状态可能显示「部分应用」。
-- [服务管理](src/infra/service.rs) 通过 Windows SCM 处理 `micont_service`。仅在 6.0 的文件或设置需要变更且服务原先运行时停止并恢复它。服务恢复失败会触发注册表和文件回滚，再尝试按原配置启动服务。不改服务启动类型、依赖和登录任务。
+- [服务管理](src/infra/service.rs) 通过 Windows SCM 处理 `micont_service`。仅在 6.0 的文件或设置需要变更且服务原先运行时停止并恢复它。服务恢复失败会触发注册表和文件回滚，再尝试按原配置启动服务。地区功能本身不改服务启动类型、依赖和登录任务。如果已有运行中的协同服务依赖核心服务，会先暂停这些依赖方，处理完成后再按原顺序恢复。
+
+## 局域网互联
+
+这是对 [PR #18](https://github.com/Higanoneko/MiPCManager_Patch/pull/18) 功能的独立实现。前端通过 [ops](src/ops/continuity.rs) 统一选择安装根目录，应用和还原经 `PatchOp` 执行。Windows SCM 控制服务，不按进程名强制终止。
+
+1. [配置计划](src/patches/continuity/plan.rs) 只接手 `micont_service`、`dist_service`、`DistributedService` 和 `handoff_service`。核心服务在 `MiService` 存在且未禁用时才新增该依赖。其余成员依赖核心服务。原有依赖按原顺序保留，不区分大小写去重。只读查询 `MiService`，不重写它。缺失和禁用的成员不会被启用。
+2. [配置接口](src/infra/service/windows.rs) 以一次 SCM 调用更新启动类型和依赖，单独处理延迟启动位。每一步都核对当前值和写入结果。先停依赖方，启动时反向执行。已停止的成员不列入重启清单。选择延后重启时记录当前 PID，避免下次启动后再重复重启。
+3. [恢复记录](src/patches/continuity/state.rs) 写入安装根目录的 `.mipcm_continuity_services`。v3 使用 JSON 保存首次原值、最近目标值和未完成的变更，兼容读取 PR 的 v1、v2 记录。每接手一项先原子保存记录，再写服务配置。[执行器](src/patches/continuity/transaction.rs) 发生错误时反向撤销本轮修改。回滚也失败时保留记录，下次操作先核对中间值再尝试恢复。用户后续修改和未识别的任务均不覆盖。
+4. [只读诊断](src/patches/continuity/health.rs) 仅分析当前 PID 对应的最新日志，单份上限 16 MiB。无法读取、没有明确异常、随后成功登录或主动退出时，不会触发自动重启。输出只包含诊断结论。
+5. [登录检查](src/patches/continuity/logon.ps1) 通过[任务适配器](src/patches/continuity/task.ps1) 注册为当前用户的交互式登录任务，延迟 15 秒再执行，两次复核间隔 2 秒。任务使用固定的系统 PowerShell 路径和内嵌检查逻辑，不依赖工具所在目录。操作互斥，同名任务按安装目录、用户、动作和触发器核对。`--no-logon-guard` 和 `--no-restart` 分别控制登录检查与当次重启。
 
 ## 其他补丁
 
@@ -102,7 +116,7 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 - 管家 6.0、混合版本号和版本不明确的安装包由 [安装模块](src/install/pc_manager_installer.rs) 普通启动。管家安装器返回 PID 只表示启动成功。明确识别的旧版和独立互联保留[原有兼容流程](src/patches/legacy_installer.rs)。失败时按本次操作前的内容恢复，恢复失败时保留已有备份。
 - 超级小爱使用独立安装器。临时文件恢复与安装后的目录探测分开，程序会在安装器退出后重新检查目标目录。相关维护仍使用 `xiaoai` 子命令。
-- [产品卸载](src/uninstall/mod.rs) 先生成 `UninstallPlan` 供用户确认。执行前重新核对产品和版本目录，发现变化则中止。执行后核对主卸载器的退出结果及卸载器文件是否已移除。用户取消、非零退出或无法确认主卸载完成时终止后续清理。对子产品分别检查卸载结果，并保留无关产品的数据。服务和目录清理失败时合并报告异常项。MSIX 卸载是单独操作。
+- [产品卸载](src/uninstall/mod.rs) 先生成 `UninstallPlan` 供用户确认。执行前重新核对产品和版本目录，发现变化则中止。执行后核对主卸载器的退出结果及卸载器文件是否已移除。用户取消、非零退出或无法确认主卸载完成时终止后续清理。对子产品分别检查卸载结果，并保留无关产品的数据。只清理本次安装创建的登录检查。任务、服务和目录清理失败时合并报告异常项，保留互联恢复记录。MSIX 卸载是单独操作。
 
 ## 构建与测试
 
@@ -119,6 +133,7 @@ cargo build --locked --release --bin MiPCM_CLI --bin MiPCM_GUI
 ```
 
 - [控制中心集成测试](tests/control_center.rs) 从 [C# 样本](tests/fixtures/ControlCenter.cs) 生成 AnyCPU 和 x64 程序集。分别模拟含 6 项和 7 项判断的版本，检查跳过不兼容方法、重复应用、备份冲突和精确还原。样本中的方法数不是对厂商版本的假设。CLI 测试使用临时目录、`--no-kill` 和地区命令的 `--no-registry`。
+- [互联测试](src/patches/continuity/tests.rs) 以模拟服务、临时目录和离线 PowerShell 对象验证状态重试、冲突和重启顺序。无需注册真实任务。
 - [地区测试](src/patches/locale/tests.rs) 和 [服务测试](src/infra/service.rs) 使用内存配置和模拟服务。测试包括地区切换、原值缺失、配置冲突、部分写入失败、服务原先停止及重启失败。
 - [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MiPCM_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
 - 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。
