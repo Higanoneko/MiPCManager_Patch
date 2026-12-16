@@ -10,7 +10,7 @@ use crate::{
         bytes::{find_bytes, unique_offset, utf16z},
         registry::{self, Batch},
     },
-    install::{self, FileChange, FilePlan},
+    install::{self, FilePlan, FileSnapshot},
 };
 use anyhow::{Result, bail, ensure};
 use std::path::Path;
@@ -141,18 +141,19 @@ impl Plan {
 
 pub(crate) fn plan_apply(path: &Path, region: &str, write_registry: bool) -> Result<Plan> {
     let region = normalize_region(region)?;
-    let mut file = FileChange::read(path)?;
-    let kind = strategy(path, &file.after);
+    let snapshot = FileSnapshot::read(path)?;
+    let kind = strategy(path, snapshot.bytes());
     ensure!(
         !v6_layout(path) || kind != Strategy::Legacy,
         "检测到旧版 XCN 地区补丁，请先使用 locale revert 还原，再应用 6.0 新方案"
     );
-    file.validate_backup(|bytes| kind.patch(bytes))?;
+    snapshot.validate_backup(|bytes| kind.patch(bytes))?;
+    let mut file = snapshot.edit();
     let outcome = kind.patch(&mut file.after)?;
     let settings = if write_registry {
         if outcome == PatchOutcome::AlreadyPatched {
             ensure!(
-                file.backup().is_some_and(|b| b != file.after),
+                file.before.has_distinct_backup(),
                 "缺少本工具的原始备份，请先用原工具还原地区补丁"
             );
         }
@@ -169,16 +170,14 @@ pub(crate) fn plan_apply(path: &Path, region: &str, write_registry: bool) -> Res
 }
 
 pub(crate) fn plan_revert(path: &Path, remove_registry: bool) -> Result<Plan> {
-    let mut file = FileChange::read(path)?;
-    let kind = strategy(path, &file.after);
-    file.validate_backup(|bytes| kind.patch(bytes))?;
-    let mut probe = file.original()?.to_vec();
+    let snapshot = FileSnapshot::read(path)?;
+    let kind = strategy(path, snapshot.bytes());
     ensure!(
-        kind.patch(&mut probe)? == PatchOutcome::Patched,
+        snapshot.check_original(|bytes| kind.patch(bytes))? == PatchOutcome::Patched,
         "地区备份已经是补丁状态，不能当作原版还原"
     );
-    let was_patched = file.after != file.original()?;
-    file.restore()?;
+    let was_patched = snapshot.has_distinct_backup();
+    let file = snapshot.restore()?;
     let settings = if remove_registry {
         settings::plan(kind, None, was_patched)?
     } else {
@@ -228,18 +227,19 @@ pub fn current_state(path: &Path) -> Result<Status> {
             detail: String::new(),
         });
     }
-    let mut file = FileChange::read(path)?;
-    let kind = strategy(path, &file.after);
+    let snapshot = FileSnapshot::read(path)?;
+    let kind = strategy(path, snapshot.bytes());
     let mut result = Status {
         strategy: kind,
         state: PatchState::Original,
         detail: String::new(),
     };
-    if file.validate_backup(|bytes| kind.patch(bytes)).is_err() {
+    if snapshot.validate_backup(|bytes| kind.patch(bytes)).is_err() {
         result.state = PatchState::External;
         return Ok(result);
     }
-    let applied = match kind.patch(&mut file.after) {
+    let has_original = snapshot.has_distinct_backup();
+    let applied = match kind.patch(&mut snapshot.into_bytes()) {
         Ok(PatchOutcome::AlreadyPatched) => true,
         Ok(PatchOutcome::Patched) => false,
         Err(e) => {
@@ -248,7 +248,7 @@ pub fn current_state(path: &Path) -> Result<Status> {
             return Ok(result);
         }
     };
-    if applied && file.backup().is_none_or(|b| b == file.after) {
+    if applied && !has_original {
         result.state = PatchState::NeedsRecovery;
         result.detail = "缺少可用于还原的原始备份".into();
     } else {

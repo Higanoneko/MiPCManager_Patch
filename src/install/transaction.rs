@@ -8,19 +8,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct FileChange {
+/// 状态查询复用当前文件的数据。仅在生成写入计划时才分配待提交的副本。
+pub(crate) struct FileSnapshot {
     path: PathBuf,
-    before: Vec<u8>,
+    bytes: Vec<u8>,
     backup: Option<Vec<u8>>,
-    pub after: Vec<u8>,
 }
 
-impl FileChange {
+impl FileSnapshot {
     pub fn read(path: &Path) -> Result<Self> {
         let meta = fs::symlink_metadata(path)
             .with_context(|| format!("目标文件不存在或无法读取：{}", path.display()))?;
         ensure!(meta.is_file(), "目标不是常规文件：{}", path.display());
-        let before = read(path)?;
+        let bytes = read(path)?;
         let bak = backup_path(path);
         let backup = if bak.try_exists()? {
             ensure!(
@@ -34,8 +34,7 @@ impl FileChange {
         };
         Ok(Self {
             path: path.into(),
-            after: before.clone(),
-            before,
+            bytes,
             backup,
         })
     }
@@ -49,29 +48,51 @@ impl FileChange {
             .with_context(|| format!("缺少备份文件 {}", backup_path(&self.path).display()))
     }
 
-    /// 只接受原件或从该原件确定性生成的版本，不能拿旧版本备份还原已升级的程序。
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    pub fn has_distinct_backup(&self) -> bool {
+        self.backup().is_some_and(|b| b != self.bytes)
+    }
+
+    /// 应用或查询时允许尚未备份，原件与当前文件相同时无需重算。
     pub fn validate_backup<T>(&self, patch: impl FnOnce(&mut Vec<u8>) -> Result<T>) -> Result<()> {
-        if let Some(original) = self.backup()
-            && original != self.before
-        {
-            let mut expected = original.to_vec();
-            patch(&mut expected).context("备份无法识别")?;
-            ensure!(
-                expected == self.before,
-                "{} 已被外部修改或升级，备份与当前文件不匹配",
-                self.path.display()
-            );
+        if self.has_distinct_backup() {
+            self.check_original(patch)?;
         }
         Ok(())
     }
 
-    pub fn restore(&mut self) -> Result<()> {
-        self.after = self.original()?.to_vec();
-        Ok(())
+    /// 还原前必须检查原件本身，并确认当前文件可由该备份生成。
+    pub fn check_original<T>(&self, patch: impl FnOnce(&mut Vec<u8>) -> Result<T>) -> Result<T> {
+        let original = self.original()?;
+        let mut expected = original.to_vec();
+        let outcome = patch(&mut expected).context("备份无法识别")?;
+        ensure!(
+            original == self.bytes || expected == self.bytes,
+            "{} 已被外部修改或升级，备份与当前文件不匹配",
+            self.path.display()
+        );
+        Ok(outcome)
     }
 
-    fn changed(&self) -> bool {
-        self.before != self.after
+    pub fn edit(self) -> FileChange {
+        FileChange {
+            after: self.bytes.clone(),
+            before: self,
+        }
+    }
+
+    pub fn restore(self) -> Result<FileChange> {
+        Ok(FileChange {
+            after: self.original()?.to_vec(),
+            before: self,
+        })
     }
 
     fn check(&self, expected: &[u8]) -> Result<()> {
@@ -84,7 +105,7 @@ impl FileChange {
     }
 
     fn prepare(&self, create_backup: bool) -> Result<()> {
-        self.check(&self.before)?;
+        self.check(&self.bytes)?;
         let path = if self.backup.is_some() {
             // 原始备份在预检之后消失时，禁止拿当前已打补丁的文件补建备份。
             backup_path(&self.path)
@@ -99,18 +120,29 @@ impl FileChange {
             return Ok(());
         };
         ensure!(
-            read(&path)? == self.backup().unwrap_or(&self.before),
+            read(&path)? == self.backup().unwrap_or(&self.bytes),
             "备份已改变，已停止写入：{}",
             path.display()
         );
         Ok(())
     }
+}
+
+pub(crate) struct FileChange {
+    pub before: FileSnapshot,
+    pub after: Vec<u8>,
+}
+
+impl FileChange {
+    fn changed(&self) -> bool {
+        self.before.bytes != self.after
+    }
 
     fn rollback(&self) -> Result<()> {
         // 避免在其他程序也改写文件时回滚覆盖用户数据。
-        self.check(&self.after)?;
-        write_file_atomic(&self.path, &self.before)?;
-        self.check(&self.before)
+        self.before.check(&self.after)?;
+        write_file_atomic(&self.before.path, &self.before.bytes)?;
+        self.before.check(&self.before.bytes)
     }
 }
 
@@ -153,16 +185,16 @@ impl<T> FilePlan<T> {
         // 有文件变化时成组备份。只改配置时也核对原件，避免接受预检后被替换的备份。
         let create_backup = self.changed() || self.backup_unchanged;
         for change in &self.changes {
-            change.prepare(create_backup)?;
+            change.before.prepare(create_backup)?;
         }
 
         let mut written = Vec::new();
         let result = (|| {
             for change in self.changes.iter().filter(|c| c.changed()) {
-                change.check(&change.before)?;
-                write_file_atomic(&change.path, &change.after)?;
+                change.before.check(&change.before.bytes)?;
+                write_file_atomic(&change.before.path, &change.after)?;
                 written.push(change);
-                change.check(&change.after)?;
+                change.before.check(&change.after)?;
             }
             finish()
         })();
@@ -172,7 +204,7 @@ impl<T> FilePlan<T> {
                 if let Err(cause) = change.rollback() {
                     error = error.context(format!(
                         "回滚 {} 失败，已保留原始备份：{cause:#}",
-                        change.path.display()
+                        change.before.path.display()
                     ));
                 }
             }
@@ -187,9 +219,23 @@ mod tests {
 
     fn change(path: &Path) -> FileChange {
         fs::write(path, b"before").unwrap();
-        let mut edit = FileChange::read(path).unwrap();
+        let mut edit = FileSnapshot::read(path).unwrap().edit();
         edit.after = b"after".to_vec();
         edit
+    }
+
+    #[test]
+    fn status_consumes_the_read_buffer_and_never_creates_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("component");
+        fs::write(&path, vec![0x4d; 8192]).unwrap();
+        let snapshot = FileSnapshot::read(&path).unwrap();
+        let address = snapshot.bytes().as_ptr();
+        let mut probe = snapshot.into_bytes();
+        assert_eq!(probe.as_ptr(), address);
+        probe[0] = 0;
+        assert_eq!(fs::read(&path).unwrap()[0], 0x4d);
+        assert!(!backup_path(&path).exists());
     }
 
     #[test]

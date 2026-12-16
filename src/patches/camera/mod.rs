@@ -4,7 +4,7 @@ use self::dotnet::{InjectOutcome, inject_guard_return};
 use super::PatchState;
 use crate::{
     infra::pe::PeImage,
-    install::{FileChange, FilePlan},
+    install::{FilePlan, FileSnapshot},
 };
 use anyhow::Result;
 use std::path::Path;
@@ -38,8 +38,9 @@ fn patch_bytes(data: &mut Vec<u8>) -> Result<InjectOutcome> {
 }
 
 pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<InjectOutcome>> {
-    let mut file = FileChange::read(path)?;
-    file.validate_backup(patch_bytes)?;
+    let snapshot = FileSnapshot::read(path)?;
+    snapshot.validate_backup(patch_bytes)?;
+    let mut file = snapshot.edit();
     let outcome = patch_bytes(&mut file.after)?;
     Ok(FilePlan::new([file], outcome))
 }
@@ -49,9 +50,9 @@ pub fn apply(path: &Path) -> Result<InjectOutcome> {
 }
 
 pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
-    let mut file = FileChange::read(path)?;
-    file.validate_backup(patch_bytes)?;
-    file.restore()?;
+    let snapshot = FileSnapshot::read(path)?;
+    snapshot.validate_backup(patch_bytes)?;
+    let file = snapshot.restore()?;
     Ok(FilePlan::new([file], ()))
 }
 
@@ -63,15 +64,14 @@ pub fn current_state(path: &Path) -> Result<PatchState> {
     if !path.try_exists()? {
         return Ok(PatchState::Missing);
     }
-    let mut file = FileChange::read(path)?;
-    if file.validate_backup(patch_bytes).is_err() {
+    let snapshot = FileSnapshot::read(path)?;
+    if snapshot.validate_backup(patch_bytes).is_err() {
         return Ok(PatchState::External);
     }
-    let state = match patch_bytes(&mut file.after) {
+    let has_original = snapshot.has_distinct_backup();
+    let state = match patch_bytes(&mut snapshot.into_bytes()) {
         Ok(InjectOutcome::Patched) => PatchState::Original,
-        Ok(InjectOutcome::AlreadyPatched) if file.backup().is_none_or(|b| b == file.after) => {
-            PatchState::NeedsRecovery
-        }
+        Ok(InjectOutcome::AlreadyPatched) if !has_original => PatchState::NeedsRecovery,
         Ok(InjectOutcome::AlreadyPatched) => PatchState::Applied,
         Err(_) => PatchState::Incompatible,
     };

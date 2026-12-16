@@ -26,6 +26,21 @@ pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack, needle)
 }
 
+/// 比较两份等长数据，忽略指定的单字节位置。下标必须严格递增且位于数据内。
+pub(crate) fn equal_except(a: &[u8], b: &[u8], offsets: &[usize]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut start = 0;
+    for &end in offsets {
+        if end < start || end >= a.len() || a[start..end] != b[start..end] {
+            return false;
+        }
+        start = end + 1;
+    }
+    a[start..] == b[start..]
+}
+
 /// 允许缺失，但不能有第二处相同特征（包括部分重叠的匹配）。
 pub fn unique_offset(data: &[u8], signature: &[u8]) -> Result<Option<usize>> {
     let offset = find_bytes(data, signature);
@@ -102,6 +117,20 @@ pub fn locate_single_byte(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_except_checks_every_other_byte_and_rejects_bad_indices() {
+        assert!(equal_except(b"abcd", b"xbcz", &[0, 3]));
+        assert!(equal_except(b"abcd", b"axyz", &[1, 2, 3]));
+        assert!(equal_except(b"", b"", &[]));
+        for invalid in [&[2, 1][..], &[1, 1], &[4], &[usize::MAX]] {
+            assert!(!equal_except(b"abcd", b"abcd", invalid));
+        }
+        for changed in [b"aXcde", b"abXde", b"abcXe"] {
+            assert!(!equal_except(b"abcde", changed, &[0, 4]));
+        }
+        assert!(!equal_except(b"abcd", b"abc", &[]));
+    }
 
     // ── find_bytes ───────────────────────────────────────────────
 

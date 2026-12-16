@@ -7,7 +7,7 @@
 //! 的持久路由，强制媒体会话走 Wi-Fi。
 
 use crate::infra;
-use crate::install::{FileChange, FilePlan};
+use crate::install::{FilePlan, FileSnapshot};
 use anyhow::{Result, ensure};
 use std::path::Path;
 
@@ -93,36 +93,36 @@ fn locate(data: &[u8], site: &Site) -> Result<usize> {
     )
 }
 
-fn target(dir: &Path, file: &str) -> Result<(FileChange, Vec<usize>)> {
-    let change = FileChange::read(&dir.join(file))?;
-    let sites = SITES.iter().filter(|s| s.file == file);
-    let mut indices = Vec::new();
-    for site in sites {
-        indices.push(locate(&change.after, site)?);
-    }
-    if let Some(original) = change.backup() {
-        // 与原件只允许在该文件自己的 IfType 字节上有差异。
-        let mut restored = change.after.clone();
-        for &index in &indices {
-            ensure!(
-                matches!(original.get(index), Some(&IFTYPE_WIFI | &IFTYPE_ETHERNET)),
-                "{file} 备份与当前版本不符"
-            );
-            restored[index] = original[index];
-        }
+fn target(dir: &Path, file: &str) -> Result<(FileSnapshot, Vec<usize>)> {
+    let snapshot = FileSnapshot::read(&dir.join(file))?;
+    let mut indices: Vec<_> = SITES
+        .iter()
+        .filter(|site| site.file == file)
+        .map(|site| locate(snapshot.bytes(), site))
+        .collect::<Result<_>>()?;
+    if let Some(original) = snapshot.backup() {
+        // 只允许指定的 IfType 字节不同，直接比较各段，避免复制整份音频文件。
+        indices.sort_unstable();
         ensure!(
-            original == restored,
+            indices
+                .iter()
+                .all(|&i| matches!(original.get(i), Some(&IFTYPE_WIFI | &IFTYPE_ETHERNET))),
+            "{file} 备份与当前版本不符"
+        );
+        ensure!(
+            infra::bytes::equal_except(original, snapshot.bytes(), &indices),
             "{file} 已被外部修改或升级，请先核对备份"
         );
     }
-    Ok((change, indices))
+    Ok((snapshot, indices))
 }
 
 pub(crate) fn plan_apply(dir: &Path, mode: BroadcastMode) -> Result<FilePlan<Outcomes>> {
     let mut changes = Vec::new();
     let mut results = Vec::new();
     for file in [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME] {
-        let (mut change, indices) = target(dir, file)?;
+        let (snapshot, indices) = target(dir, file)?;
+        let mut change = snapshot.edit();
         let mut outcome = FileOutcome::default();
         for index in indices {
             if change.after[index] == mode.iftype() {
@@ -152,9 +152,8 @@ pub(crate) fn plan_revert(dir: &Path) -> Result<FilePlan<()>> {
         );
     }
     for file in [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME] {
-        let (mut change, _) = target(dir, file)?;
-        change.restore()?;
-        files.push(change);
+        let (snapshot, _) = target(dir, file)?;
+        files.push(snapshot.restore()?);
     }
     Ok(FilePlan::new(files, ()))
 }
@@ -168,10 +167,13 @@ pub fn current_state(dir: &Path) -> Vec<(String, String)> {
         .into_iter()
         .map(|file| {
             let state = match target(dir, file) {
-                Ok((change, indices)) => {
-                    if indices.iter().all(|&i| change.after[i] == IFTYPE_WIFI) {
+                Ok((snapshot, indices)) => {
+                    if indices.iter().all(|&i| snapshot.bytes()[i] == IFTYPE_WIFI) {
                         BroadcastMode::Wireless.label().to_string()
-                    } else if indices.iter().all(|&i| change.after[i] == IFTYPE_ETHERNET) {
+                    } else if indices
+                        .iter()
+                        .all(|&i| snapshot.bytes()[i] == IFTYPE_ETHERNET)
+                    {
                         BroadcastMode::Wired.label().to_string()
                     } else {
                         "部分应用（网卡选择不一致）".into()

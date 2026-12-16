@@ -7,7 +7,7 @@ use crate::{
         dotnet::{self, Method, MethodHeader},
         pe::PeImage,
     },
-    install::{self, FileChange, FilePlan},
+    install::{self, FilePlan, FileSnapshot},
 };
 use anyhow::{Context, Result, ensure};
 use std::{ops::Range, path::Path};
@@ -175,8 +175,10 @@ pub fn current_state(path: &Path) -> Result<Status> {
         };
         return Ok(empty(state, Vec::new()));
     }
-    let mut file = FileChange::read(path)?;
-    let pe = match PeImage::parse_managed(std::mem::take(&mut file.after)) {
+    let file = FileSnapshot::read(path)?;
+    let valid_backup = file.validate_backup(transform).is_ok();
+    let has_original = file.has_distinct_backup();
+    let pe = match PeImage::parse_managed(file.into_bytes()) {
         Ok(pe) => pe,
         Err(e) => return Ok(empty(PatchState::Incompatible, vec![e.to_string()])),
     };
@@ -186,7 +188,7 @@ pub fn current_state(path: &Path) -> Result<Status> {
     };
     let eligible = sites.len();
     let applied = sites.iter().filter(|s| s.applied).count();
-    let state = if file.validate_backup(transform).is_err() {
+    let state = if !valid_backup {
         PatchState::External
     } else if eligible == 0 {
         PatchState::Incompatible
@@ -194,7 +196,7 @@ pub fn current_state(path: &Path) -> Result<Status> {
         PatchState::Original
     } else if applied < eligible {
         PatchState::Partial
-    } else if file.backup().is_none_or(|b| b == pe.data) {
+    } else if !has_original {
         PatchState::NeedsRecovery
     } else {
         PatchState::Applied
@@ -213,8 +215,9 @@ pub fn current_state(path: &Path) -> Result<Status> {
 }
 
 pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<Report>> {
-    let mut file = FileChange::read(path)?;
-    file.validate_backup(transform)?;
+    let snapshot = FileSnapshot::read(path)?;
+    snapshot.validate_backup(transform)?;
+    let mut file = snapshot.edit();
     let report = transform(&mut file.after)?;
     Ok(FilePlan::new([file], report))
 }
@@ -224,14 +227,12 @@ pub fn apply(path: &Path) -> Result<Report> {
 }
 
 pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
-    let mut file = FileChange::read(path)?;
-    file.validate_backup(transform)?;
-    file.restore()?;
-    let mut probe = file.after.clone();
+    let snapshot = FileSnapshot::read(path)?;
     ensure!(
-        transform(&mut probe)?.outcome == PatchOutcome::Patched,
+        snapshot.check_original(transform)?.outcome == PatchOutcome::Patched,
         "备份已经是补丁状态，无法恢复原版"
     );
+    let file = snapshot.restore()?;
     Ok(FilePlan::new([file], ()))
 }
 

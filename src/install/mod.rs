@@ -237,7 +237,7 @@ pub fn running_by_names(_names: &[&str]) -> Vec<String> {
 mod files;
 mod transaction;
 pub use files::{backup_path, ensure_backup, restore_backup, write_file_atomic};
-pub(crate) use transaction::{FileChange, FilePlan};
+pub(crate) use transaction::{FilePlan, FileSnapshot};
 
 #[cfg(test)]
 mod tests {

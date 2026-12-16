@@ -10,7 +10,7 @@
 use crate::install;
 use crate::{
     infra,
-    install::{FileChange, FilePlan},
+    install::{FilePlan, FileSnapshot},
 };
 use anyhow::{Context, Result, bail};
 use std::path::Path;
@@ -266,9 +266,9 @@ pub fn current_state(path: &Path) -> Result<PatchState> {
 }
 
 pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<PatchOutcome>> {
-    let mut file = FileChange::read(path)?;
+    let mut file = FileSnapshot::read(path)?.edit();
     let outcome = patch_bytes(&mut file.after)?;
-    if let Some(backup) = file.backup() {
+    if let Some(backup) = file.before.backup() {
         // 应用前确认之后能针对该备份执行选择性还原。
         restore_hotkeys(&mut file.after.clone(), Some(backup))?;
     }
@@ -317,10 +317,8 @@ fn restore_hotkeys(data: &mut Vec<u8>, backup: Option<&[u8]>) -> Result<bool> {
 }
 
 pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
-    let mut file = FileChange::read(path)?;
-    let mut bytes = std::mem::take(&mut file.after);
-    restore_hotkeys(&mut bytes, Some(file.original()?))?;
-    file.after = bytes;
+    let mut file = FileSnapshot::read(path)?.edit();
+    restore_hotkeys(&mut file.after, Some(file.before.original()?))?;
     Ok(FilePlan::new([file], ()))
 }
 
