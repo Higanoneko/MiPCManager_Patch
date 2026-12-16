@@ -55,7 +55,7 @@ impl Features {
                 && version
                     .join(crate::patches::control_center::TARGET_DLL)
                     .is_file(),
-            camera: !install::is_v6_or_newer(version),
+            camera: install::ManagerSeries::from_dir(version) == install::ManagerSeries::Legacy,
             device,
             xiaoai: false,
         }
@@ -215,6 +215,8 @@ mod tests {
         for path in [&old, &new, &future] {
             fs::create_dir(path).unwrap();
         }
+        // 旧版也可能包含同名 DLL。版本选择不应受这个文件是否存在影响。
+        fs::write(old.join("XiaomiPCManager.dll"), b"legacy").unwrap();
         let legacy = Features::for_manager(&old);
         assert!(legacy.camera);
         assert_eq!(legacy.device, DeviceSupport::Legacy);

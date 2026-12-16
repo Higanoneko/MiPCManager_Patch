@@ -1,6 +1,7 @@
 //! 小米电脑管家安装目录定位、版本目录解析、进程关闭与文件备份/还原。
 
 mod manager;
+pub(crate) use manager::ManagerSeries;
 pub use manager::{is_manager_60, manager_version_dir};
 pub mod pc_manager_installer;
 pub mod xiaoai_installer;

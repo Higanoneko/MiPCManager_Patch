@@ -133,7 +133,9 @@ pub(crate) fn legacy_installer(installer: &Path) -> bool {
         return false;
     }
     let mut versions = versions(suffix);
-    matches!(versions.next().as_deref(), Some([1..=5, _, _, ..])) && versions.next().is_none()
+    versions.next().is_some_and(|v| {
+        v.len() >= 3 && super::ManagerSeries::from_version(&v) == super::ManagerSeries::Legacy
+    }) && versions.next().is_none()
 }
 
 /// 返回 Patcher 可执行文件所在目录。

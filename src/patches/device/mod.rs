@@ -18,11 +18,7 @@ const REG_VALUE: &str = "SpoofDevice";
 
 pub fn supported(dir: &Path) -> bool {
     // 显式 --dir 也必须是可识别的旧版目录，不能把安装根或组件子目录当作旧版。
-    matches!(
-        install::version_of_dir(dir).as_deref(),
-        Some([1..=5, _, ..])
-    ) && !dir.join(install::MISMART_SHARE_REL).is_dir()
-        && !dir.join("XiaomiPCManager.dll").is_file()
+    install::ManagerSeries::from_dir(dir) == install::ManagerSeries::Legacy
         && !dir.ancestors().any(|parent| {
             parent
                 .file_name()
@@ -32,7 +28,7 @@ pub fn supported(dir: &Path) -> bool {
 
 pub(crate) fn validate_target(dir: &Path, model: &str) -> Result<()> {
     if !supported(dir) {
-        bail!("请选择可识别的旧版管家版本目录。6.0 已停用设备伪装，请使用 control-center apply。");
+        bail!("请选择旧版管家的版本目录。6.0 请用 control-center apply 解锁功能，保留真实机型。");
     }
     if model.trim().is_empty() {
         bail!("机型代号不能为空");
