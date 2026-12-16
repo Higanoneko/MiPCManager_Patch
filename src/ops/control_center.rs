@@ -17,7 +17,7 @@ fn target(explicit: Option<PathBuf>) -> Result<PathBuf> {
         {
             ensure!(
                 install::is_manager_60(parent),
-                "控制中心适配仅支持完整版小米电脑管家 6.0"
+                "控制中心功能解锁仅支持完整版小米电脑管家 6.0"
             );
         }
         path
@@ -25,7 +25,7 @@ fn target(explicit: Option<PathBuf>) -> Result<PathBuf> {
         let version = resolve_full_version_dir()?;
         ensure!(
             install::is_manager_60(&version),
-            "控制中心适配仅支持完整版小米电脑管家 6.0"
+            "控制中心功能解锁仅支持完整版小米电脑管家 6.0"
         );
         version.join(control_center::TARGET_DLL)
     };
@@ -41,7 +41,7 @@ fn target(explicit: Option<PathBuf>) -> Result<PathBuf> {
 pub(super) fn describe_control_center(path: &Path) -> Result<Vec<String>> {
     let status = control_center::current_state(path)?;
     let mut lines = vec![format!(
-        "  控制中心机型适配：{}（已应用 {}/{} 项）",
+        "  控制中心功能解锁：{}（已应用 {}/{} 项）",
         status.state.label(),
         status.applied,
         status.eligible
@@ -61,7 +61,7 @@ pub fn apply_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<S
     let path = target(dll)?;
     let plan = control_center::plan_apply(&path)?;
     PatchOp::new(PROC_CONTROL_CENTER, no_kill).execute(plan, |report| {
-        let mut lines = file_log("控制中心机型适配", &path, report.outcome);
+        let mut lines = file_log("控制中心功能解锁", &path, report.outcome);
         if !report.changed.is_empty() {
             lines.push(format!(
                 "已更新 {} 项：{}",
@@ -72,7 +72,7 @@ pub fn apply_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<S
             lines.push("未找到本工具的原始备份，请用原工具还原或修复安装。".into());
         }
         lines.extend(report.skipped.iter().map(|s| format!("跳过：{s}")));
-        lines.push("字幕转录、AI 降噪等实际可用性仍受硬件和驱动支持限制。".into());
+        lines.push("保留真实机型。字幕转录、AI 降噪等功能仍需硬件和驱动支持。".into());
         Ok(lines)
     })
 }
@@ -80,6 +80,6 @@ pub fn apply_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<S
 pub fn revert_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
     let path = target(dll)?;
     PatchOp::new(PROC_CONTROL_CENTER, no_kill).execute(control_center::plan_revert(&path)?, |_| {
-        Ok(revert_log("控制中心机型适配", &path))
+        Ok(revert_log("控制中心功能解锁", &path))
     })
 }

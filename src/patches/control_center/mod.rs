@@ -1,4 +1,4 @@
-//! 小米电脑管家 6.0 控制中心的机型适配。方案源自 Gosoki（MIT），见 THIRD_PARTY_NOTICES.md。
+//! 小米电脑管家 6.0 控制中心功能解锁。方案源自 Gosoki（MIT），见 THIRD_PARTY_NOTICES.md。
 //! 仅操作本地安装目录的 XiaomiPCManager.dll，不更改 BIOS、设备代号或驱动。
 
 use super::{PatchOutcome, PatchState};

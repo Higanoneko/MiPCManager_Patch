@@ -154,6 +154,8 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
     let original = fs::read(&path).unwrap();
     let foreign = path.with_extension("dll.bak");
     fs::write(&foreign, b"do not claim").unwrap();
+    let existing_proxy = version.join("msimg32.dll");
+    fs::write(&existing_proxy, b"unrelated file").unwrap();
     assert!(
         ops::control_center_status(Some(path.clone()))
             .unwrap()
@@ -162,6 +164,7 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
     );
     ops::apply_control_center(Some(path.clone()), true).unwrap();
     let patched = fs::read(&path).unwrap();
+    assert_eq!(fs::read(&existing_proxy).unwrap(), b"unrelated file");
     fs::remove_file(install::backup_path(&path)).unwrap();
     ops::apply_control_center(Some(path.clone()), true).unwrap();
     assert_eq!(
@@ -175,6 +178,8 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
     fs::write(install::backup_path(&path), &original).unwrap();
     ops::revert_control_center(Some(path.clone()), true).unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&existing_proxy).unwrap(), b"unrelated file");
+    assert!(!install::backup_path(&existing_proxy).exists());
     let old = temp.path().join("5.8.0.95");
     fs::create_dir(&old).unwrap();
     let old_file = old.join(control::TARGET_DLL);
@@ -223,6 +228,14 @@ mod cli {
         fs::write(&region, &geo).unwrap();
 
         assert!(run(&control, "control-center", "status", &[], true).contains("0/6"));
+        run(
+            &control,
+            "control-center",
+            "apply",
+            &["--model", "TM1234"],
+            false,
+        );
+        assert_eq!(fs::read(&control).unwrap(), original);
         assert!(!install::backup_path(&control).exists());
         run(&control, "control-center", "apply", &[], true);
         let patched = fs::read(&control).unwrap();

@@ -20,7 +20,7 @@ enum Command {
     Status,
     /// 显示第三方代码来源及许可
     Licenses,
-    /// 6.0 控制中心机型适配（XiaomiPCManager.dll）
+    /// 6.0 控制中心功能解锁（保留真实机型，独立于互联地区设置）
     ControlCenter {
         #[command(subcommand)]
         action: PatchAction,

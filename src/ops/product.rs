@@ -152,7 +152,8 @@ pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
             devicelist::default_code()
         )
     } else {
-        "  普通启动，未部署设备代理或写入伪装机型。安装完成后可按需应用 6.0 控制中心适配。".into()
+        "  普通启动，未部署设备代理或写入伪装机型。6.0 安装完成后可按需选择功能解锁和互联地区。"
+            .into()
     };
     Ok(vec![
         format!(
