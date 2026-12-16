@@ -129,14 +129,22 @@ pub fn install_local_xiaoai() -> Result<Vec<String>> {
 
 /// 根据所选安装包安装小米电脑管家 / 小米互联：自动识别产品、校验共存、启动安装。
 ///
-/// 安装后的设备伪装由独立的 `device apply` 负责，这里不再复制 `msimg32.dll`。
+/// 6.0 与无法确认版本的管家安装包直接普通启动。
 pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
+    let path = installer
+        .canonicalize()
+        .with_context(|| format!("无法解析安装包路径 {}", installer.display()))?;
+    let installer = path.as_path();
     let kind = pc_manager_installer::classify_installer(installer);
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();
     ensure_install_allowed(kind, manager_root.as_deref(), continuity_root.as_deref())?;
     let legacy = pc_manager_installer::legacy_installer(installer);
-    let pid = pc_manager_installer::launch_installer(installer)?;
+    let pid = if legacy {
+        crate::patches::legacy_installer::launch_installer(installer)?
+    } else {
+        pc_manager_installer::launch_plain(installer)?
+    };
     let detail = if legacy {
         format!(
             "  旧版安装兼容模式：{}，机型 {}",

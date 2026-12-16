@@ -29,8 +29,8 @@ const PE32PLUS_MAGIC: u16 = 0x20B;
 const SECTION_HEADER_SIZE: usize = 40;
 
 /// 一份载入内存、可就地修改的 PE 镜像。
-pub struct PeImage {
-    pub data: Vec<u8>,
+pub struct PeImage<B = Vec<u8>> {
+    pub data: B,
     coff_offset: usize,
     opt_offset: usize,
     section_table_offset: usize,
@@ -82,25 +82,29 @@ impl PeImage {
     pub fn parse_managed(data: Vec<u8>) -> Result<Self> {
         Self::parse_inner(data, true)
     }
+}
 
-    fn parse_inner(data: Vec<u8>, allow_pe32: bool) -> Result<Self> {
+/// 纯读取既可借用现有字节，也可与后续编辑共用同一个缓冲区。
+impl<B: AsRef<[u8]>> PeImage<B> {
+    fn parse_inner(input: B, allow_pe32: bool) -> Result<Self> {
+        let data = input.as_ref();
         ensure!(data.len() > 0x40, "文件过小，不是有效 PE");
         ensure!(&data[0..2] == b"MZ", "缺少 MZ 头");
-        let pe_offset = rd_u32(&data, 0x3C) as usize;
+        let pe_offset = rd_u32(data, 0x3C) as usize;
         ensure!(
             pe_offset + 26 <= data.len() && &data[pe_offset..pe_offset + 4] == b"PE\0\0",
             "缺少 PE 签名"
         );
         let coff_offset = pe_offset + 4;
         let opt_offset = coff_offset + 20;
-        let magic = rd_u16(&data, opt_offset + opt::MAGIC);
+        let magic = rd_u16(data, opt_offset + opt::MAGIC);
         let directory_base = match magic {
             PE32PLUS_MAGIC => 112,
             0x10b if allow_pe32 => 96,
             _ => bail!("不支持此 PE 格式，magic=0x{magic:X}"),
         };
-        let num_sections = rd_u16(&data, coff_offset + 2) as usize;
-        let size_of_optional = rd_u16(&data, coff_offset + 16) as usize;
+        let num_sections = rd_u16(data, coff_offset + 2) as usize;
+        let size_of_optional = rd_u16(data, coff_offset + 16) as usize;
         let section_table_offset = opt_offset + size_of_optional;
         ensure!(
             size_of_optional >= directory_base
@@ -110,13 +114,13 @@ impl PeImage {
             "PE 可选头或节表不完整"
         );
         let directories = opt_offset + directory_base;
-        let directory_count = rd_u32(&data, directories - 4) as usize;
+        let directory_count = rd_u32(data, directories - 4) as usize;
         ensure!(
             directory_count <= (size_of_optional - directory_base) / 8,
             "PE 目录越界"
         );
         let pe = Self {
-            data,
+            data: input,
             coff_offset,
             opt_offset,
             section_table_offset,
@@ -125,12 +129,12 @@ impl PeImage {
             directory_count,
         };
         ensure!(
-            pe.size_of_headers() as usize <= pe.data.len(),
+            pe.size_of_headers() as usize <= pe.data.as_ref().len(),
             "PE 头大小无效"
         );
         for section in pe.sections() {
             ensure!(
-                section.raw_pointer as usize + section.raw_size as usize <= pe.data.len()
+                section.raw_pointer as usize + section.raw_size as usize <= pe.data.as_ref().len()
                     && section
                         .virtual_address
                         .checked_add(section.virtual_size.max(section.raw_size))
@@ -142,13 +146,8 @@ impl PeImage {
     }
 
     fn opt_u32(&self, field: usize) -> u32 {
-        rd_u32(&self.data, self.opt_offset + field)
+        rd_u32(self.data.as_ref(), self.opt_offset + field)
     }
-    fn set_opt_u32(&mut self, field: usize, v: u32) {
-        self.data[self.opt_offset + field..self.opt_offset + field + 4]
-            .copy_from_slice(&v.to_le_bytes());
-    }
-
     pub fn file_alignment(&self) -> u32 {
         self.opt_u32(opt::FILE_ALIGNMENT)
     }
@@ -161,7 +160,7 @@ impl PeImage {
 
     pub fn section(&self, i: usize) -> Section {
         let o = self.section_table_offset + i * SECTION_HEADER_SIZE;
-        let d = &self.data;
+        let d = self.data.as_ref();
         Section {
             virtual_size: rd_u32(d, o + 8),
             virtual_address: rd_u32(d, o + 12),
@@ -172,6 +171,13 @@ impl PeImage {
 
     pub fn sections(&self) -> Vec<Section> {
         (0..self.num_sections).map(|i| self.section(i)).collect()
+    }
+}
+
+impl PeImage {
+    fn set_opt_u32(&mut self, field: usize, v: u32) {
+        self.data[self.opt_offset + field..self.opt_offset + field + 4]
+            .copy_from_slice(&v.to_le_bytes());
     }
 
     /// RVA → 文件偏移。
@@ -477,4 +483,69 @@ impl PeImage {
 #[inline]
 pub fn align_up(v: u32, align: u32) -> u32 {
     (v + align - 1) & !(align - 1)
+}
+
+// 只读 PE32+ 节表视图，与可编辑镜像共用 PE 头解析。
+type PeSection = (Vec<u8>, u32, u32, usize, usize); // name, va, vsize, rawptr, rawsize
+
+pub(crate) fn parse_pe_sections(pe: &[u8]) -> Result<(Vec<PeSection>, u64)> {
+    let image = PeImage::parse_inner(pe, false)?;
+    let image_base = rd_u64(pe, image.opt_offset + 24);
+    let sections = (0..image.num_sections)
+        .map(|index| {
+            let offset = image.section_table_offset + index * SECTION_HEADER_SIZE;
+            let section = image.section(index);
+            (
+                pe[offset..offset + 8].to_vec(),
+                section.virtual_address,
+                section.virtual_size,
+                section.raw_pointer as usize,
+                section.raw_size as usize,
+            )
+        })
+        .collect();
+    Ok((sections, image_base))
+}
+
+pub(crate) fn off_to_rva(sections: &[PeSection], off: usize) -> Option<u32> {
+    for (_, va, _vsize, rawptr, rawsize) in sections {
+        if *rawptr <= off && off < *rawptr + *rawsize {
+            return Some(va + (off - rawptr) as u32);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_and_owned_views_use_the_same_section_table() {
+        let mut sample = vec![0u8; 0x300];
+        sample[..2].copy_from_slice(b"MZ");
+        sample[0x3c] = 0x40;
+        sample[0x40..0x44].copy_from_slice(b"PE\0\0");
+        sample[0x46] = 1;
+        sample[0x54] = 0xf0;
+        let opt = 0x58;
+        sample[opt..opt + 2].copy_from_slice(&PE32PLUS_MAGIC.to_le_bytes());
+        sample[opt + 24..opt + 32].copy_from_slice(&0x140000000_u64.to_le_bytes());
+        let first = opt + 0xf0;
+        sample[first..first + 5].copy_from_slice(b".data");
+        sample[first + 12..first + 16].copy_from_slice(&0x1000_u32.to_le_bytes());
+        sample[first + 16..first + 20].copy_from_slice(&0x40_u32.to_le_bytes());
+        sample[first + 20..first + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+        let (sections, base) = parse_pe_sections(&sample).unwrap();
+        assert_eq!(base, 0x140000000);
+        assert_eq!(sections[0].0, b".data\0\0\0");
+        let owned = PeImage::parse(sample.clone()).unwrap();
+        let address = off_to_rva(&sections, 0x213).unwrap();
+        assert_eq!(owned.rva_to_offset(address), Some(0x213));
+        assert!(off_to_rva(&sections, 0x240).is_none());
+        for end in [0x40, opt, opt + 2, first + 32, 0x23f] {
+            assert!(parse_pe_sections(&sample[..end]).is_err());
+            assert!(PeImage::parse(sample[..end].to_vec()).is_err());
+        }
+    }
 }

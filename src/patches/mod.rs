@@ -16,6 +16,7 @@ pub mod camera;
 pub mod control_center;
 pub mod device;
 pub mod hotkey;
+pub(crate) mod legacy_installer;
 pub mod locale;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
