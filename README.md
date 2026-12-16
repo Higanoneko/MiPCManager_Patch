@@ -4,7 +4,7 @@
 
 在 Windows 上为小米电脑管家、小米互联和超级小爱提供功能增强、安装辅助与还原。可以使用独立的图形界面，也可以用命令行或终端菜单。
 
-**小米电脑管家 6.0 采用 [Gosoki 的方案](https://github.com/Gosoki/xiaomi-pcmanager-patch) 解锁控制中心功能，保留真实机型。** 「功能解锁」与「互联地区」相互独立，按需应用和还原。
+**小米电脑管家 6.0 可直接解锁控制中心功能，保留真实机型。** 「功能解锁」与「互联地区」相互独立，按需应用和还原。
 
 > 本页描述 `3.0` 开发分支。[Releases](../../releases) 中的 2.x 版本没有下文的 `control-center` 命令。自行构建见[技术说明](TechnicalIntroduce.md#构建与测试)。
 
@@ -76,7 +76,6 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 .\MiPCM_CLI.exe audio apply --mode wifi
 .\MiPCM_CLI.exe audio apply --mode lan
 .\MiPCM_CLI.exe audio revert
-.\MiPCM_CLI.exe licenses
 .\MiPCM_CLI.exe --help
 ```
 
@@ -106,7 +105,7 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 
 ## 致谢
 
-- [Gosoki / xiaomi-pcmanager-patch](https://github.com/Gosoki/xiaomi-pcmanager-patch) 提供 6.0 控制中心与互联地区方案，详见[第三方许可](THIRD_PARTY_NOTICES.md)。
+- [Gosoki / xiaomi-pcmanager-patch](https://github.com/Gosoki/xiaomi-pcmanager-patch) 为 6.0 控制中心和互联地区适配提供了思路。
 - Coolapk @Na1veMagic 提供了地区伪装的实现思路。
 - @WWW4R4E 在 [Mi-transfer-station](https://github.com/WWW4R4E/Mi-transfer-station) 提供的 CecilDll 为摄像头补丁打下基础。
 - @ChsBuffer 提供了设备伪装使用的 `msimg32.dll`。

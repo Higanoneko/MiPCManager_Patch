@@ -42,7 +42,7 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 ## 6.0 控制中心和互联地区
 
-两项功能的思路来自 [Gosoki 的 6.0 方案](https://github.com/Gosoki/xiaomi-pcmanager-patch/tree/9587461b101b853a49cfe9ed4ec70027fad39819)。许可和来源保留在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，可通过 `licenses` 或 GUI 的「第三方许可」查看。实现使用 Rust，无需另外运行上游脚本。
+两项功能的思路来自 [Gosoki 的 6.0 方案](https://github.com/Gosoki/xiaomi-pcmanager-patch/tree/9587461b101b853a49cfe9ed4ec70027fad39819)。3.0 沿用本项目的 PE 解析和 .NET 元数据读取能力，以 Rust 独立实现检查、修改和还原，不包含上游脚本。
 
 ### 控制中心功能解锁
 

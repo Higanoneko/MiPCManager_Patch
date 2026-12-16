@@ -54,7 +54,6 @@ export component AppWindow inherits Window {
     pure callback tr(string) -> string;
 
     callback refresh();
-    callback licenses();
     callback apply-control-center();
     callback revert-control-center();
     callback apply-locale(string);
@@ -108,13 +107,6 @@ export component AppWindow inherits Window {
                 alignment: end;
                 horizontal-stretch: 1;
                 spacing: 6px;
-                Button {
-                    enabled: !root.busy;
-                    height: 30px;
-                    width: 106px;
-                    text: root.tr("btn.licenses");
-                    clicked => { root.licenses(); }
-                }
                 Button {
                     enabled: !root.busy;
                     height: 30px;

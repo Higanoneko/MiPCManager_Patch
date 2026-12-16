@@ -1,5 +1,4 @@
 //! 地区兼容。5.x 与独立互联仅改值名，完整版 6.0 改读专用路径。
-//! 6.0 思路源自 Gosoki（MIT），见 THIRD_PARTY_NOTICES.md。
 
 mod settings;
 

@@ -21,8 +21,6 @@ pub use audio::BroadcastMode;
 pub use locale::normalize_region;
 use std::path::{Path, PathBuf};
 
-pub const THIRD_PARTY_NOTICES: &str = include_str!("../THIRD_PARTY_NOTICES.md");
-
 pub fn camera_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
     ensure_camera_hook_supported(dll.as_deref())?;
     let path = resolve_full_feature_dll(dll, camera::TARGET_DLL)?;

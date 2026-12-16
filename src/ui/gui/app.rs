@@ -270,16 +270,6 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         }
     });
 
-    app.on_licenses({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            let current = app.get_log_text();
-            app.set_log_text(format!("{current}\n{}\n", ops::THIRD_PARTY_NOTICES).into());
-            app.set_log_viewport_y(-100000.0);
-        }
-    });
-
     app.on_clear_log({
         let app_weak = app_weak.clone();
         move || {

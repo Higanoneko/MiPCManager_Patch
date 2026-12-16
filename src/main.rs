@@ -18,8 +18,6 @@ struct Cli {
 enum Command {
     /// 查看安装信息与补丁状态
     Status,
-    /// 显示第三方代码来源及许可
-    Licenses,
     /// 6.0 控制中心功能解锁（保留真实机型，独立于互联地区设置）
     ControlCenter {
         #[command(subcommand)]
@@ -225,7 +223,6 @@ fn main() {
         cli.command,
         Some(
             Command::Status
-                | Command::Licenses
                 | Command::ControlCenter {
                     action: PatchAction::Status { .. }
                 }
@@ -264,10 +261,6 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
     match cmd {
         Command::Status => {
             print_log(ops::status_lines());
-            Ok(())
-        }
-        Command::Licenses => {
-            println!("{}", ops::THIRD_PARTY_NOTICES);
             Ok(())
         }
         Command::ControlCenter { action } => {
