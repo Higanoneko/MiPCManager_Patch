@@ -10,18 +10,34 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
-// 仅向前端提供安装源选择需要的接口，安装执行仍由本模块统筹。
-pub use pc_manager_installer::{
-    classify_installer, download_installer as download_manager_installer,
-    find_local_installers as manager_installers, patcher_dir,
-};
+pub use install::{InstallerCandidate, InstallerFamily};
+pub use pc_manager_installer::patcher_dir;
 
-pub fn download_manager(url: &str) -> Result<PathBuf> {
-    download_manager_installer(url, &patcher_dir()?)
+impl InstallerFamily {
+    pub fn label_for(self, path: &Path, lang: crate::i18n::Lang) -> &'static str {
+        match self {
+            Self::Manager => pc_manager_installer::classify_installer(path).label_for(lang),
+            Self::Xiaoai => crate::i18n::tr("install.kind.xiaoai", lang),
+        }
+    }
+
+    pub fn download(self, url: &str, dir: &Path) -> Result<PathBuf> {
+        match self {
+            Self::Manager => pc_manager_installer::download_installer(url, dir),
+            Self::Xiaoai => xiaoai_installer::download_installer(url, dir),
+        }
+    }
+
+    pub fn install(self, path: &Path) -> Result<Vec<String>> {
+        match self {
+            Self::Manager => install_from_path(path),
+            Self::Xiaoai => install_xiaoai_from_path(path),
+        }
+    }
 }
 
 pub fn download_and_install_manager(url: &str) -> Result<Vec<String>> {
-    let installer = download_manager(url)?;
+    let installer = InstallerFamily::Manager.download(url, &patcher_dir()?)?;
     let mut log = vec![format!("✓ 安装包已下载：{}", installer.display())];
     log.extend(install_from_path(&installer)?);
     Ok(log)
@@ -83,37 +99,17 @@ pub fn uninstall_product(plan: UninstallPlan) -> Result<Vec<String>> {
 
 /// 下载并安装超级小爱，返回可直接呈现的完整操作日志。
 pub fn download_and_install_xiaoai(url: &str) -> Result<Vec<String>> {
-    let dir = pc_manager_installer::patcher_dir()?;
-    let installer = xiaoai_installer::download_installer(url, &dir)?;
+    let installer = InstallerFamily::Xiaoai.download(url, &patcher_dir()?)?;
     let mut log = vec![format!("✓ 超级小爱安装包已下载：{}", installer.display())];
     log.extend(install_xiaoai_from_path(&installer)?);
     Ok(log)
-}
-
-/// 安装 Patcher 所在目录中唯一的超级小爱安装包，供 TUI 快速执行。
-pub fn install_local_xiaoai() -> Result<Vec<String>> {
-    let dir = pc_manager_installer::patcher_dir()?;
-    let installers = xiaoai_installer::find_local_installers(&dir)?;
-    match installers.as_slice() {
-        [installer] => install_xiaoai_from_path(installer),
-        [] => bail!(
-            "未在 {} 找到 XiaoaiAgent_Setup.exe 或 s6bK_XiaoaiAgent_3.5.0.220_31444585.exe",
-            dir.display()
-        ),
-        _ => bail!(
-            "在 {} 找到多个超级小爱安装包，请使用 CLI --installer 显式指定",
-            dir.display()
-        ),
-    }
 }
 
 /// 根据所选安装包安装小米电脑管家 / 小米互联：自动识别产品、校验共存、启动安装。
 ///
 /// 6.0 与无法确认版本的管家安装包直接普通启动。
 pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
-    let path = installer
-        .canonicalize()
-        .with_context(|| format!("无法解析安装包路径 {}", installer.display()))?;
+    let path = install::validated_executable(installer)?;
     let installer = path.as_path();
     let kind = pc_manager_installer::classify_installer(installer);
     let manager_root = install::find_install_root();
@@ -147,9 +143,19 @@ pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
 
 /// 安装超级小爱，等待安装器退出后向最新版本目录部署专用代理。
 pub fn install_xiaoai_from_path(installer: &Path) -> Result<Vec<String>> {
-    let installer = installer
-        .canonicalize()
-        .with_context(|| format!("无法解析安装包路径 {}", installer.display()))?;
+    let installer = install::validated_executable(installer)?;
+    // 手动指定的未知名称只做普通启动，避免在不相关的目录准备兼容文件。
+    if !installer
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(xiaoai_installer::is_installer_filename)
+    {
+        let pid = pc_manager_installer::launch_plain(&installer)?;
+        return Ok(vec![format!(
+            "已普通启动 {} (PID {pid})，请自行确认安装结果，安装后可单独应用小爱补丁。",
+            installer.display()
+        )]);
+    }
     let installer_dir = installer.parent().context("无法确定安装包所在目录")?;
     ai::with_temporary_proxy(installer_dir, || {
         xiaoai_installer::launch_installer_and_wait(&installer)
@@ -162,7 +168,7 @@ pub fn install_xiaoai_from_path(installer: &Path) -> Result<Vec<String>> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "未知版本".to_string());
     let mut log = vec![format!(
-        "✓ 超级小爱安装程序已结束，检测到版本 {version}：{}",
+        "超级小爱安装器已退出，当前检测到版本 {version}，请确认安装结果：{}",
         installer.display()
     )];
     log.extend(apply_xiaoai(Some(version_dir), false)?);

@@ -86,7 +86,9 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 
 ## 安装和卸载
 
-图形界面可选择本地 `.exe` 文件或输入下载地址。命令行可用 `install --installer`、`xiaoai install --installer` 指定完整路径。自动发现目前仍有命名限制，[安装包宽匹配](TODO.md) 已列入待办。
+把安装包放到工具旁边，刷新后即可选择。只检查文件名，忽略大小写。管家匹配含 `XiaomiPCManager` 的 `.exe`，小爱匹配含 `XiaoaiAgent` 的 `.exe`，独立互联沿用 `小米互联` 或 `HyperConnect`。例如 `XiaomiPCManager.exe`、`XiaoaiAgent_master_3.5.0.304.exe`、`vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe` 都能识别。
+
+图形界面从下拉列表选包，或手动浏览、输入 URL。终端安装页按 ↑↓ 选择并按 Enter 启动。命令行 `install` 与 `xiaoai install` 在只有一个候选时直接启动，多个时列出供选择，也可用 `--installer` 或 `--url` 指定来源。手选文件名不含 `XiaoaiAgent` 的小爱安装包时仅普通启动，安装完成后可单独应用小爱补丁。
 
 请选择自己信任的安装包。6.0 和版本不明确的管家安装包按普通方式启动。日志中的「已启动」只表示安装进程已创建。完成安装后，请自行确认结果并刷新状态。超级小爱操作结束后，按提示重启电脑。
 

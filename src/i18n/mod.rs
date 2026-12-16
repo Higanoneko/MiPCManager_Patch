@@ -171,8 +171,8 @@ tr_table!(tr_zh, {
     "cli.multiple.installers" => "找到多个安装包: ",
     "cli.choose.installer" => "请选择安装包: ",
     "cli.invalid.choice" => "无效的安装包选择",
-    "cli.no.installer.found" => "未在 Patcher 同目录找到安装包 (小米电脑管家 `*_XiaomiPCManager_*.exe` 或小米互联 `小米互联*.exe`) . ",
-    "cli.no.xiaoai.installer.found" => "未在 Patcher 同目录找到 XiaoaiAgent_Setup.exe 或 s6bK_XiaoaiAgent_3.5.0.220_31444585.exe。",
+    "cli.no.installer.found" => "同目录下没有文件名包含 XiaomiPCManager、HyperConnect 或小米互联的 .exe。",
+    "cli.no.xiaoai.installer.found" => "同目录下没有文件名包含 XiaoaiAgent 的 .exe。",
     "cli.cancel.option" => "取消",
     "cli.choose.option" => "请选择: ",
     "cli.menu.download_url" => "输入下载网址",
@@ -187,8 +187,11 @@ tr_table!(tr_zh, {
 
     // ── 安装 GUI ──
     "install.title" => "安装小米电脑管家 / 小米互联",
-    "install.xiaoai.title" => "安装超级小爱并注入补丁",
-    "install.xiaoai.note" => "安装窗口关闭后自动部署 userenv.dll；完成后请重启电脑",
+    "install.kind.xiaoai" => "超级小爱",
+    "install.local.choose" => "选择同目录下的安装包…",
+    "install.local.empty" => "同目录下未找到安装包，放入文件后按 R 刷新。",
+    "install.xiaoai.title" => "安装超级小爱",
+    "install.xiaoai.note" => "识别到小爱安装包时，安装器退出后自动部署补丁。请核实安装结果并重启。",
     "install.download.placeholder" => "HTTP(S) 下载地址…",
     "install.file.placeholder" => "选择本地 .exe 安装包…",
     "install.download.and.install" => "下载并安装",
@@ -245,7 +248,7 @@ tr_table!(tr_zh, {
     "tui.shortcuts.global" => "退出",
     "tui.shortcuts.tab" => "切换面板",
     "tui.shortcuts.patches" => "Tab 切换面板  ↑↓ 选择  ←→ 按钮  Enter 执行  C 修改  S 状态  R 刷新  Q 退出",
-    "tui.shortcuts.install" => "Tab 切换面板  Enter 安装同目录超级小爱  R 刷新  Q 退出",
+    "tui.shortcuts.install" => "Tab 换面板  ↑↓ 选择安装包  Enter 安装  R 刷新  Q 退出",
     "tui.shortcuts.uninstall" => "Tab 切换面板  ↑↓ 选择  Enter 确认  R 刷新  Q 退出",
     "tui.shortcuts.log" => "Tab 切换面板  ↑↓/PgUp/PgDn/Home/End 滚动  R 刷新  Q 退出",
     "tui.shortcuts.input" => "Enter 确认  Esc 取消  Backspace 退格",
@@ -266,14 +269,11 @@ tr_table!(tr_zh, {
 
     // ── TUI 安装面板 ──
     "tui.install.title" => "支持从 URL 下载 或 指定本地安装包：",
-    "tui.install.desc" => "工具自动识别安装包类型，安装到正确位置并处理残留清理",
-    "tui.install.hint.focused" => "按 Enter — 查看安装指引 (请在命令行中使用 install 子命令)",
-    "tui.install.hint.unfocused" => "切换到本面板后按 Enter 查看安装指引",
+    "tui.install.desc" => "文件名仅用于筛选候选。请核实安装包来源与安装结果。",
     "tui.install.hint.cmd1" => "  MiPCM_CLI install --url https://...",
     "tui.install.hint.cmd2" => "  MiPCM_CLI install --installer XiaomiPCManager.exe",
     "tui.install.hint.xiaoai1" => "  MiPCM_CLI xiaoai install --url https://...",
     "tui.install.hint.xiaoai2" => "  MiPCM_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
-    "tui.install.xiaoai.enter" => "按 Enter：安装 Patcher 同目录中唯一的超级小爱安装包并注入补丁",
 
     // ── TUI 卸载提示 ──
     "tui.uninstall.msix.desc" => "卸载 MiDrop Ext MSIX 包（完成后重启资源管理器）",
@@ -460,8 +460,8 @@ tr_table!(tr_en, {
     "cli.multiple.installers" => "Found multiple installers:",
     "cli.choose.installer" => "Choose installer: ",
     "cli.invalid.choice" => "Invalid installer selection",
-    "cli.no.installer.found" => "No installer found in Patcher directory (`*_XiaomiPCManager_*.exe` or `小米互联*.exe`).",
-    "cli.no.xiaoai.installer.found" => "No XiaoaiAgent_Setup.exe or s6bK_XiaoaiAgent_3.5.0.220_31444585.exe found in the Patcher directory.",
+    "cli.no.installer.found" => "No .exe containing XiaomiPCManager, HyperConnect or 小米互联 found beside this tool.",
+    "cli.no.xiaoai.installer.found" => "No .exe containing XiaoaiAgent found beside this tool.",
     "cli.cancel.option" => "Cancel",
     "cli.choose.option" => "Choose: ",
     "cli.menu.download_url" => "Enter download URL",
@@ -476,8 +476,11 @@ tr_table!(tr_en, {
 
     // ── 安装 GUI ──
     "install.title" => "Install MiPCManager / MiContinuity",
-    "install.xiaoai.title" => "Install Super XiaoAI and Inject Patch",
-    "install.xiaoai.note" => "Deploys userenv.dll after the installer window closes; reboot when complete",
+    "install.kind.xiaoai" => "Super XiaoAI",
+    "install.local.choose" => "Choose an installer beside this tool…",
+    "install.local.empty" => "No installer found. Add an installer beside this tool and press R.",
+    "install.xiaoai.title" => "Install Super XiaoAI",
+    "install.xiaoai.note" => "Recognized installers are patched after exit. Verify the installation and restart Windows.",
     "install.download.placeholder" => "HTTP(S) download URL…",
     "install.file.placeholder" => "Choose local .exe installer…",
     "install.download.and.install" => "Download & Install",
@@ -534,7 +537,7 @@ tr_table!(tr_en, {
     "tui.shortcuts.global" => "Quit",
     "tui.shortcuts.tab" => "Switch Panel",
     "tui.shortcuts.patches" => "Tab Panel  Up/Down Select  Left/Right Button  Enter Run  C Edit  S Status  R Refresh  Q Quit",
-    "tui.shortcuts.install" => "Tab Panel  Enter Install Local Super XiaoAI  R Refresh  Q Quit",
+    "tui.shortcuts.install" => "Tab Panels  ↑↓ Choose  Enter Install  R Refresh  Q Quit",
     "tui.shortcuts.uninstall" => "Tab Panel  Up/Down Select  Enter Run  R Refresh  Q Quit",
     "tui.shortcuts.log" => "Tab Panel  Up/Down/PgUp/PgDn/Home/End Scroll  R Refresh  Q Quit",
     "tui.shortcuts.input" => "Enter Confirm  Esc Cancel  Backspace Delete",
@@ -555,14 +558,11 @@ tr_table!(tr_en, {
 
     // ── TUI 安装面板 ──
     "tui.install.title" => "Download from URL or specify local installer:",
-    "tui.install.desc" => "Auto-detects installer type, installs to correct location, handles cleanup",
-    "tui.install.hint.focused" => "Press Enter — view install guide (use install subcommand in CLI)",
-    "tui.install.hint.unfocused" => "Switch to this panel and press Enter to view install guide",
+    "tui.install.desc" => "File names only identify candidates. Check the source and installation result.",
     "tui.install.hint.cmd1" => "  MiPCM_CLI install --url https://...",
     "tui.install.hint.cmd2" => "  MiPCM_CLI install --installer XiaomiPCManager.exe",
     "tui.install.hint.xiaoai1" => "  MiPCM_CLI xiaoai install --url https://...",
     "tui.install.hint.xiaoai2" => "  MiPCM_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
-    "tui.install.xiaoai.enter" => "Press Enter: install the only Super XiaoAI package beside Patcher and inject the patch",
 
     // ── TUI 卸载提示 ──
     "tui.uninstall.msix.desc" => "Uninstall MiDrop Ext MSIX package, then restart Explorer",

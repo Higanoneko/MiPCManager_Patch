@@ -66,6 +66,7 @@ impl Features {
 #[derive(Default)]
 pub struct InstallationStatus {
     pub features: Features,
+    pub installers: Vec<install::InstallerCandidate>,
     pub lines: Vec<String>,
 }
 
@@ -75,6 +76,12 @@ pub fn status_lines() -> Vec<String> {
 
 pub fn installation_status() -> InstallationStatus {
     let mut status = InstallationStatus::default();
+    match super::patcher_dir().and_then(|dir| install::discover_installers(&dir)) {
+        Ok(candidates) => status.installers = candidates,
+        Err(error) => status
+            .lines
+            .push(format!("读取同目录安装包失败：{error:#}")),
+    }
     let out = &mut status.lines;
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();

@@ -77,6 +77,20 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             &app,
             ops::InstallationStatus {
                 features,
+                installers: vec![
+                    ops::InstallerCandidate {
+                        family: ops::InstallerFamily::Manager,
+                        path: r"D:\Test\XiaomiPCManager.exe".into(),
+                    },
+                    ops::InstallerCandidate {
+                        family: ops::InstallerFamily::Xiaoai,
+                        path: r"D:\Test\XiaoaiAgent_Setup.exe".into(),
+                    },
+                    ops::InstallerCandidate {
+                        family: ops::InstallerFamily::Xiaoai,
+                        path: r"D:\Test\vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe".into(),
+                    },
+                ],
                 lines: [
                     "XiaomiPCManager 6.0.2.47",
                     "  6.0 剪贴板地区覆盖：未应用",
@@ -108,6 +122,15 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(!app.get_camera_supported());
         assert_eq!(app.get_region(), "CN");
         snapshot(&app, &format!("v6-{name}"));
+        assert!(app.get_path_input().is_empty());
+        app.invoke_pick_package(false, 1);
+        app.invoke_pick_package(true, 2);
+        assert_eq!(app.get_path_input(), r"D:\Test\XiaomiPCManager.exe");
+        assert_eq!(
+            app.get_xiaoai_path_input(),
+            r"D:\Test\vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe"
+        );
+        assert!(!app.get_busy());
         app.set_confirm_desc(format!("将卸载小米电脑管家\n\n版本目录：D:\\{}\\6.0.2.47\n包含主程序、AIService 和 MiService\n将清理相关服务和临时文件。\n\n此操作不可逆！", "Long-folder-name\\".repeat(10)).into());
         app.set_show_confirm(true);
         snapshot(&app, &format!("confirm-{name}"));
@@ -133,6 +156,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             ops::InstallationStatus {
                 features,
                 lines: vec!["XiaomiPCManager 5.8.0.74".into()],
+                ..Default::default()
             },
         );
         assert!(!app.get_legacy_device_restore());

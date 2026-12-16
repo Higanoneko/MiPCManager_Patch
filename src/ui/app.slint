@@ -38,6 +38,9 @@ export component AppWindow inherits Window {
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
     in-out property <string> url-input;
+    in property <[string]> manager-packages;
+    in property <[string]> xiaoai-packages;
+    callback pick-package(bool, int);
     in-out property <string> path-input;
     in-out property <string> xiaoai-url-input;
     in-out property <string> xiaoai-path-input;
@@ -536,6 +539,15 @@ export component AppWindow inherits Window {
                                 }
                             }
 
+                            if root.manager-packages.length > 1: ComboBox {
+                                enabled: !root.busy;
+                                model: root.manager-packages;
+                                selected(_) => {
+                                    root.pick-package(false, self.current-index);
+                                    self.current-index = 0;
+                                }
+                            }
+
                             HorizontalLayout {
                                 spacing: 6px;
                                 LineEdit {
@@ -598,6 +610,15 @@ export component AppWindow inherits Window {
                                     text: root.tr("install.download.and.install");
                                     enabled: !root.busy && root.xiaoai-url-input != "";
                                     clicked => { root.download-and-install-xiaoai(root.xiaoai-url-input); }
+                                }
+                            }
+
+                            if root.xiaoai-packages.length > 1: ComboBox {
+                                enabled: !root.busy;
+                                model: root.xiaoai-packages;
+                                selected(_) => {
+                                    root.pick-package(true, self.current-index);
+                                    self.current-index = 0;
                                 }
                             }
 

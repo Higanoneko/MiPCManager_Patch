@@ -12,20 +12,7 @@ const DOWNLOAD_FALLBACK_NAME: &str = "XiaoaiAgent_Setup.exe";
 ///
 /// 安装包文件名并不可靠地表达最终安装版本，版本只在安装完成后通过目录校验。
 pub fn find_local_installers(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut installers = Vec::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("无法读取目录 {}", dir.display()))?
-    {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_installer_filename(&name) {
-            installers.push(entry.path());
-        }
-    }
-    installers.sort();
-    Ok(installers)
+    super::InstallerFamily::Xiaoai.find_in(dir)
 }
 
 /// 下载超级小爱安装包。
@@ -61,10 +48,7 @@ pub fn ensure_version_dir(dir: &Path) -> Result<()> {
 
 /// 启动安装器并等待安装窗口对应进程退出。
 pub fn launch_installer_and_wait(installer: &Path) -> Result<()> {
-    validate_installer(installer)?;
-    let installer = installer
-        .canonicalize()
-        .with_context(|| format!("无法解析安装包路径 {}", installer.display()))?;
+    let installer = super::validated_executable(installer)?;
     let parent = installer.parent().context("无法确定安装包所在目录")?;
     let status = wait_for_installer_exit(&installer, parent)?;
     if !status.success() {
@@ -160,32 +144,43 @@ fn wait_for_installer_exit(installer: &Path, parent: &Path) -> Result<ExitStatus
         .with_context(|| format!("无法启动超级小爱安装包 {}", installer.display()))
 }
 
-fn validate_installer(installer: &Path) -> Result<()> {
-    if !installer.is_file() {
-        bail!("指定的超级小爱安装包不存在：{}", installer.display());
-    }
-    if !installer
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-    {
-        bail!("超级小爱安装包必须是 .exe 文件：{}", installer.display());
-    }
-    let name = installer
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    if !is_installer_filename(name) {
-        bail!(
-            "不支持的超级小爱安装包名称：{}；仅识别 XiaoaiAgent_Setup.exe 或 s6bK_XiaoaiAgent_3.5.0.220_31444585.exe",
-            installer.display()
-        );
-    }
-    Ok(())
+pub(crate) fn is_installer_filename(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .strip_suffix(".exe")
+        .is_some_and(|stem| stem.contains("xiaoaiagent"))
 }
 
-fn is_installer_filename(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "xiaoaiagent_setup.exe" | "s6bk_xiaoaiagent_3.5.0.220_31444585.exe"
-    )
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::install::validated_executable;
+
+    #[test]
+    fn discovers_xiaoai_variants_and_ignores_directories_and_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = [
+            "s6bK_XiaoaiAgent_3.5.0.220_31444585.exe",
+            "vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe",
+            "XiaoaiAgent_master_3.5.0.304.exe",
+            "XiaoaiAgent_Setup.exe",
+            "zXiaoAiAGENTcustom.EXE",
+        ];
+        for name in
+            expected
+                .into_iter()
+                .chain(["XiaoaiAgent.exe.zip", "XiaomiPCManager.exe", "setup.exe"])
+        {
+            fs::write(dir.path().join(name), b"fixture").unwrap();
+        }
+        fs::create_dir(dir.path().join("XiaoaiAgent.exe")).unwrap();
+        let found = find_local_installers(dir.path()).unwrap();
+        assert_eq!(found, expected.map(|n| dir.path().join(n)));
+        for file in found {
+            validated_executable(&file).unwrap();
+        }
+        validated_executable(&dir.path().join("setup.exe")).unwrap();
+        for name in ["missing.exe", "XiaoaiAgent.exe.zip", "XiaoaiAgent.exe"] {
+            assert!(validated_executable(&dir.path().join(name)).is_err());
+        }
+    }
 }

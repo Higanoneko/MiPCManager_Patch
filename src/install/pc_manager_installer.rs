@@ -31,37 +31,17 @@ impl InstallerKind {
     }
 }
 
-/// 小米互联安装包文件名中的中文标识（互联互通 / PcContinuity）。
-const PC_CONTINUITY_MARKER: &str = "小米互联";
-/// 新版 HyperConnect 安装包文件名中的英文标识。
-const HYPERCONNECT_MARKER: &str = "hyperconnect";
-
-/// 根据文件名判定安装包所属产品；非安装包返回 `None`。
-///
-/// 识别三类命名：
-/// - `*_XiaomiPCManager_*.exe`（完整版小米电脑管家）。
-/// - 含「小米互联」且以 `.exe` 结尾（小米互联最新版本_1.1.2.36_d887cad6.exe 等）。
-/// - 含 `HyperConnect` 且以 `.exe` 结尾（互联互通 2.0 安装包）。
+/// 按文件名发现管家或互联安装包，不据此判断版本和安装结果。
 pub fn classify_installer_filename(name: &str) -> Option<InstallerKind> {
-    if !name.to_ascii_lowercase().ends_with(".exe") {
-        return None;
-    }
-    // 小米互联为中文名，直接用原文匹配标识（大小写无关的 ascii 转换不影响中文）。
-    if name.contains(PC_CONTINUITY_MARKER) {
-        return Some(InstallerKind::PcContinuity);
-    }
     let lower = name.to_ascii_lowercase();
-    if lower.contains(HYPERCONNECT_MARKER) {
-        return Some(InstallerKind::PcContinuity);
-    }
     let stem = lower.strip_suffix(".exe")?;
-    if stem
-        .split_once("_xiaomipcmanager_")
-        .is_some_and(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
-    {
-        return Some(InstallerKind::XiaomiPcManager);
+    if stem.contains("小米互联") || stem.contains("hyperconnect") {
+        Some(InstallerKind::PcContinuity)
+    } else if stem.contains("xiaomipcmanager") {
+        Some(InstallerKind::XiaomiPcManager)
+    } else {
+        None
     }
-    None
 }
 
 /// 判定安装包路径所属产品；无法识别时按普通管家安装包处理。
@@ -75,38 +55,7 @@ pub fn classify_installer(installer: &Path) -> InstallerKind {
 
 /// 在 Patcher 同目录中查找小米电脑管家 / 小米互联安装包。
 pub fn find_local_installers(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut installers = Vec::new();
-    let current_executable = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.canonicalize().ok());
-    for entry in fs::read_dir(dir).with_context(|| format!("无法读取目录 {}", dir.display()))?
-    {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        if current_executable
-            .as_ref()
-            .is_some_and(|current| entry.path().canonicalize().ok().as_ref() == Some(current))
-        {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_installer_filename(&name) {
-            installers.push(entry.path());
-        }
-    }
-    installers.sort_by_key(|path| {
-        path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-    });
-    Ok(installers)
-}
-
-fn is_installer_filename(name: &str) -> bool {
-    classify_installer_filename(name).is_some()
+    super::InstallerFamily::Manager.find_in(dir)
 }
 
 /// 只有明确识别的旧版管家、独立互联才继续使用旧流程。版本未知时普通启动。
@@ -211,13 +160,6 @@ pub fn download_installer(url: &str, target_dir: &Path) -> Result<PathBuf> {
 /// 普通安装不准备设备代理，也不改动机型配置。
 pub(crate) fn launch_plain(installer: &Path) -> Result<u32> {
     let parent = installer.parent().context("无法确定安装包所在目录")?;
-    if !installer.is_file()
-        || !installer
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        bail!("请选择有效的 .exe 安装包");
-    }
     let child = Command::new(installer)
         .current_dir(parent)
         .spawn()
@@ -255,11 +197,14 @@ mod tests {
         let expected = [
             "AAA_XiaomiPCManager_stable_5.8.0.75.exe",
             "NeR5_XiaomiPCManager_feature_p52_5.8.0.74_9900fa23.exe",
+            "testXIaoMIpcMaNaGeRsetup.ExE",
+            "XiaomiPCManager.exe",
+            "XiaomiPCManager6.0.2.47.exe",
         ];
         for name in expected {
             fs::write(dir.join(name), b"fixture").unwrap();
         }
-        fs::write(dir.join("XiaomiPCManager.exe"), b"fixture").unwrap();
+        fs::write(dir.join("XiaoaiAgent.exe"), b"fixture").unwrap();
         fs::write(
             dir.join("NeR5_XiaomiPCManager_feature_p52_5.8.0.74.txt"),
             b"fixture",
@@ -304,8 +249,11 @@ mod tests {
             classify_installer_filename("AAA_XiaomiPCManager_stable_5.8.0.75.exe"),
             Some(InstallerKind::XiaomiPcManager)
         );
-        // 非安装包命名不应被识别。
-        assert_eq!(classify_installer_filename("XiaomiPCManager.exe"), None);
+        assert_eq!(
+            classify_installer_filename("XiaomiPCManager.exe"),
+            Some(InstallerKind::XiaomiPcManager)
+        );
+        assert_eq!(classify_installer_filename("XiaomiPCManager.exe.tmp"), None);
         assert_eq!(
             classify_installer_filename("小米互联最新版本_1.1.2.36.txt"),
             None
@@ -317,6 +265,19 @@ mod tests {
         assert!(!legacy_installer(Path::new(
             "PC_XiaomiPCManager_6.0.0.39.exe"
         )));
+    }
+
+    #[test]
+    fn discovery_does_not_select_legacy_mode_for_unknown_or_modern_names() {
+        for name in [
+            "XiaomiPCManager.exe",
+            "XiaomiPCManager6.0.2.47.EXE",
+            "PreXiaomiPCManager_5.8.0.77_6.0.2.47.exe",
+            "xiaomipcmanager-latest.exe",
+        ] {
+            assert!(classify_installer_filename(name).is_some(), "{name}");
+            assert!(!legacy_installer(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

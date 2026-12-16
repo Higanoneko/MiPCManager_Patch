@@ -62,6 +62,7 @@ fn refresh(app: &AppWindow) {
 }
 
 fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
+    show_installers(app, status.installers);
     let features = status.features;
     app.set_full_features(features.manager);
     app.set_legacy_device_supported(features.device == ops::DeviceSupport::Legacy);
@@ -70,6 +71,47 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_control_center_supported(features.control_center);
     app.set_camera_supported(features.camera);
     app.set_status_text(status.lines.join("\n").into());
+}
+
+fn show_installers(app: &AppWindow, candidates: Vec<ops::InstallerCandidate>) {
+    let (agents, managers): (Vec<_>, _) = candidates
+        .into_iter()
+        .partition(|entry| entry.family == ops::InstallerFamily::Xiaoai);
+    let model = |entries: &[ops::InstallerCandidate]| {
+        let names = std::iter::once(app.invoke_tr("install.local.choose".into()))
+            .chain(entries.iter().map(|entry| {
+                SharedString::from(
+                    entry
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .as_ref(),
+                )
+            }))
+            .collect::<Vec<_>>();
+        ModelRc::from(Rc::new(VecModel::from(names)))
+    };
+    app.set_manager_packages(model(&managers));
+    app.set_xiaoai_packages(model(&agents));
+    let weak = app.as_weak();
+    app.on_pick_package(move |xiaoai, index| {
+        let group = if xiaoai { &agents } else { &managers };
+        let Some(entry) = usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| group.get(i))
+        else {
+            return;
+        };
+        let app = weak.unwrap();
+        let path = entry.path.display().to_string().into();
+        if xiaoai {
+            app.set_xiaoai_path_input(path);
+        } else {
+            app.set_path_input(path);
+        }
+    });
 }
 
 fn append_log(app: &AppWindow, label: &str, result: Result<Vec<String>>) {
@@ -328,9 +370,6 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         move |path: SharedString| {
             let app = app_weak.unwrap();
             let p = PathBuf::from(path.to_string());
-            if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-                return;
-            }
             let path_str = p.display().to_string();
             let label = i18n::tr("gui.op.install", lang).replace("{path}", &path_str);
             run_patch(&app, &label, move || ops::install_from_path(&p));
@@ -369,12 +408,6 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         let app_weak = app_weak.clone();
         move |path: SharedString| {
             let path = PathBuf::from(path.to_string());
-            if !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-            {
-                return;
-            }
             let app = app_weak.unwrap();
             let label = i18n::tr("gui.op.xiaoai.install", lang)
                 .replace("{path}", &path.display().to_string());

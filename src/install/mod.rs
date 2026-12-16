@@ -3,6 +3,9 @@
 mod manager;
 pub(crate) use manager::ManagerSeries;
 pub use manager::{is_manager_60, manager_version_dir};
+mod installers;
+pub(crate) use installers::validated_executable;
+pub use installers::{InstallerCandidate, InstallerFamily, discover_installers};
 pub mod pc_manager_installer;
 pub mod xiaoai_installer;
 

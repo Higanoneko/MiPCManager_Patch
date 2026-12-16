@@ -354,9 +354,13 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
                 Ok(())
             }
         },
-        Command::Install { installer, url } => install_pc_manager(installer, url, lang),
+        Command::Install { installer, url } => {
+            install(ops::InstallerFamily::Manager, installer, url, lang)
+        }
         Command::Xiaoai { action } => match action {
-            XiaoaiAction::Install { installer, url } => install_xiaoai(installer, url, lang),
+            XiaoaiAction::Install { installer, url } => {
+                install(ops::InstallerFamily::Xiaoai, installer, url, lang)
+            }
             XiaoaiAction::Apply { dir, no_kill } => {
                 print_log(ops::apply_xiaoai(dir, no_kill)?);
                 Ok(())
@@ -395,33 +399,24 @@ fn print_log(lines: Vec<String>) {
 
 // ===================== 安装（交互式选择安装包） =====================
 
-fn install_pc_manager(
+fn install(
+    family: ops::InstallerFamily,
     explicit: Option<PathBuf>,
     url: Option<String>,
     lang: i18n::Lang,
 ) -> Result<()> {
     let patcher_dir = ops::patcher_dir()?;
-    let Some(installer) = choose_manager_installer(explicit, url.as_deref(), &patcher_dir, lang)?
+    let Some(installer) = choose_installer(family, explicit, url.as_deref(), &patcher_dir, lang)?
     else {
         println!("{}", i18n::tr("cli.cancelled.install", lang));
         return Ok(());
     };
-    print_log(ops::install_from_path(&installer)?);
+    print_log(family.install(&installer)?);
     Ok(())
 }
 
-fn install_xiaoai(explicit: Option<PathBuf>, url: Option<String>, _lang: i18n::Lang) -> Result<()> {
-    let log = match (explicit, url) {
-        (Some(installer), None) => ops::install_xiaoai_from_path(&installer)?,
-        (None, Some(url)) => ops::download_and_install_xiaoai(&url)?,
-        (None, None) => ops::install_local_xiaoai()?,
-        (Some(_), Some(_)) => unreachable!("clap rejects conflicting installer sources"),
-    };
-    print_log(log);
-    Ok(())
-}
-
-fn choose_manager_installer(
+fn choose_installer(
+    family: ops::InstallerFamily,
     explicit: Option<PathBuf>,
     url: Option<&str>,
     patcher_dir: &Path,
@@ -435,23 +430,22 @@ fn choose_manager_installer(
             "{}",
             i18n::tr("cli.downloading", lang).replace("{path}", &patcher_dir.display().to_string())
         );
-        return ops::download_manager_installer(url, patcher_dir).map(Some);
+        return family.download(url, patcher_dir).map(Some);
     }
 
-    let candidates = ops::manager_installers(patcher_dir)?;
+    let candidates = family.find_in(patcher_dir)?;
     match candidates.as_slice() {
         [only] => {
-            let kind = ops::classify_installer(only);
             println!(
                 "{}",
                 i18n::tr("cli.found.installer", lang)
-                    .replace("{kind}", kind.label_for(lang))
+                    .replace("{kind}", family.label_for(only, lang))
                     .replace("{path}", &only.display().to_string())
             );
             Ok(Some(only.clone()))
         }
-        [] => prompt_installer_source(patcher_dir, lang),
-        _ => prompt_installer_candidate(&candidates, lang),
+        [] => prompt_installer_source(family, patcher_dir, lang),
+        _ => prompt_installer_candidate(family, &candidates, lang),
     }
 }
 
@@ -485,19 +479,30 @@ const INSTALLER_SOURCE_MENU: &[MenuEntry] = &[
     },
 ];
 
-fn prompt_installer_candidate(candidates: &[PathBuf], lang: i18n::Lang) -> Result<Option<PathBuf>> {
+fn prompt_installer_candidate(
+    family: ops::InstallerFamily,
+    candidates: &[PathBuf],
+    lang: i18n::Lang,
+) -> Result<Option<PathBuf>> {
     println!("{}", i18n::tr("cli.multiple.installers", lang));
     for (index, path) in candidates.iter().enumerate() {
-        let kind = ops::classify_installer(path);
         println!(
             "  {}) [{}] {}",
             index + 1,
-            kind.label_for(lang),
+            family.label_for(path, lang),
             path.display()
         );
     }
     println!("  0) {}", i18n::tr("cli.cancel.option", lang));
     let choice = prompt(i18n::tr("cli.choose.installer", lang))?;
+    selected_installer(candidates, &choice, lang)
+}
+
+fn selected_installer(
+    candidates: &[PathBuf],
+    choice: &str,
+    lang: i18n::Lang,
+) -> Result<Option<PathBuf>> {
     if choice == "0" || choice.is_empty() {
         return Ok(None);
     }
@@ -509,8 +514,16 @@ fn prompt_installer_candidate(candidates: &[PathBuf], lang: i18n::Lang) -> Resul
     Ok(Some(candidates[index - 1].clone()))
 }
 
-fn prompt_installer_source(patcher_dir: &Path, lang: i18n::Lang) -> Result<Option<PathBuf>> {
-    println!("{}", i18n::tr("cli.no.installer.found", lang));
+fn prompt_installer_source(
+    family: ops::InstallerFamily,
+    patcher_dir: &Path,
+    lang: i18n::Lang,
+) -> Result<Option<PathBuf>> {
+    let missing = match family {
+        ops::InstallerFamily::Manager => "cli.no.installer.found",
+        ops::InstallerFamily::Xiaoai => "cli.no.xiaoai.installer.found",
+    };
+    println!("{}", i18n::tr(missing, lang));
     for entry in INSTALLER_SOURCE_MENU {
         println!("  {}) {}", entry.key, i18n::tr(entry.description, lang));
     }
@@ -531,7 +544,7 @@ fn prompt_installer_source(patcher_dir: &Path, lang: i18n::Lang) -> Result<Optio
                 i18n::tr("cli.downloading", lang)
                     .replace("{path}", &patcher_dir.display().to_string())
             );
-            ops::download_manager_installer(&url, patcher_dir).map(Some)
+            family.download(&url, patcher_dir).map(Some)
         }
         Some(InstallerSourceAction::SpecifyPath) => {
             let input = prompt(i18n::tr("cli.prompt.path", lang))?;
@@ -559,6 +572,31 @@ fn prompt(msg: &str) -> Result<String> {
 #[cfg(test)]
 mod install_routing_tests {
     use super::*;
+
+    #[test]
+    fn installer_selection_is_explicit_and_cancellable_for_both_families() {
+        let lang = i18n::Lang::Zh;
+        for family in [ops::InstallerFamily::Manager, ops::InstallerFamily::Xiaoai] {
+            let files = [PathBuf::from("first.exe"), PathBuf::from("second.exe")];
+            assert_eq!(
+                selected_installer(&files, "2", lang).unwrap(),
+                Some(files[1].clone())
+            );
+            assert!(selected_installer(&files, "0", lang).unwrap().is_none());
+            assert!(selected_installer(&files, "3", lang).is_err());
+            assert_eq!(
+                choose_installer(
+                    family,
+                    Some(files[0].clone()),
+                    None,
+                    Path::new("unused"),
+                    lang
+                )
+                .unwrap(),
+                Some(files[0].clone())
+            );
+        }
+    }
 
     #[test]
     fn install_cli_accepts_exactly_one_package_source() {

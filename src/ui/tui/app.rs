@@ -5,8 +5,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span, Text},
+    style::Style,
+    text::{Line, Span},
     widgets::{Block, List, ListItem, Paragraph},
 };
 use std::thread::{self, JoinHandle};
@@ -248,6 +248,8 @@ pub struct App {
     rows: Vec<PatchRow>,
     patch_idx: usize,
     patch_btn_idx: usize,
+    installers: Vec<ops::InstallerCandidate>,
+    install_idx: usize,
     uninstall_idx: usize,
     log_offset: usize,
 
@@ -275,6 +277,8 @@ impl App {
             rows: Vec::new(),
             patch_idx: 0,
             patch_btn_idx: 0,
+            installers: Vec::new(),
+            install_idx: 0,
             uninstall_idx: 0,
             log_offset: 0,
             region: "CN".into(),
@@ -503,9 +507,25 @@ impl App {
     }
 
     fn handle_install_key(&mut self, code: KeyCode) {
-        if code == KeyCode::Enter {
-            let label = i18n::tr("tui.op.xiaoai.install", self.lang).to_string();
-            self.start_operation(label, ops::install_local_xiaoai);
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.install_idx = self.install_idx.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.install_idx =
+                    (self.install_idx + 1).min(self.installers.len().saturating_sub(1));
+            }
+            KeyCode::Enter => {
+                if let Some(candidate) = self.installers.get(self.install_idx).cloned() {
+                    let label = format!(
+                        "{} · {}",
+                        candidate.family.label_for(&candidate.path, self.lang),
+                        candidate.path.display()
+                    );
+                    self.start_operation(label, move || candidate.family.install(&candidate.path));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -559,6 +579,11 @@ impl App {
                 .len()
                 .saturating_sub(1),
         );
+        let selected = self.installers.get(self.install_idx);
+        self.install_idx = selected
+            .and_then(|entry| status.installers.iter().position(|c| c == entry))
+            .unwrap_or(0);
+        self.installers = status.installers;
         self.status_lines = status.lines;
         self.full_features = status.features.manager;
     }
@@ -824,61 +849,54 @@ impl App {
         f.render_widget(block, area);
 
         let lang = self.lang;
-        let lines = vec![
-            Line::from(Span::styled(
-                i18n::tr("tui.install.xiaoai.enter", lang),
-                theme::item_selected(),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                i18n::tr("tui.install.title", lang),
-                theme::item_hint(),
-            )),
-            Line::from(Span::styled(
-                i18n::tr("tui.install.hint.cmd1", lang),
-                Style::default()
-                    .fg(theme::CYAN)
-                    .add_modifier(Modifier::ITALIC),
-            )),
-            Line::from(Span::styled(
-                i18n::tr("tui.install.hint.cmd2", lang),
-                Style::default()
-                    .fg(theme::CYAN)
-                    .add_modifier(Modifier::ITALIC),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                i18n::tr("install.xiaoai.title", lang),
-                theme::item_hint(),
-            )),
-            Line::from(Span::styled(
-                i18n::tr("tui.install.hint.xiaoai1", lang),
-                Style::default()
-                    .fg(theme::PURPLE)
-                    .add_modifier(Modifier::ITALIC),
-            )),
-            Line::from(Span::styled(
-                i18n::tr("tui.install.hint.xiaoai2", lang),
-                Style::default()
-                    .fg(theme::PURPLE)
-                    .add_modifier(Modifier::ITALIC),
-            )),
-            Line::from(Span::styled(
-                i18n::tr("install.xiaoai.note", lang),
-                theme::item_hint(),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                i18n::tr("tui.install.desc", lang),
-                theme::item_hint(),
-            )),
-        ];
-
+        let [title, list, hints] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(2),
+            Constraint::Max(6),
+        ])
+        .areas(inner);
+        let heading = if self.installers.is_empty() {
+            "install.local.empty"
+        } else {
+            "install.local.choose"
+        };
         f.render_widget(
-            Paragraph::new(Text::from(lines))
-                .alignment(Alignment::Center)
-                .style(Style::default().bg(theme::BG)),
-            inner,
+            Paragraph::new(i18n::tr(heading, lang)).style(theme::item_hint()),
+            title,
+        );
+        let items = self.installers.iter().map(|entry| {
+            let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+            let color = match entry.family {
+                ops::InstallerFamily::Manager => theme::CYAN,
+                ops::InstallerFamily::Xiaoai => theme::PURPLE,
+            };
+            ListItem::new(format!(
+                "{name}  ·  {}",
+                entry.family.label_for(&entry.path, lang)
+            ))
+            .style(Style::default().fg(color))
+        });
+        let mut selection = ratatui::widgets::ListState::default()
+            .with_selected((!self.installers.is_empty()).then_some(self.install_idx));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(theme::item_selected())
+                .highlight_symbol("› "),
+            list,
+            &mut selection,
+        );
+        let lines = [
+            "tui.install.title",
+            "tui.install.hint.cmd1",
+            "tui.install.hint.cmd2",
+            "tui.install.hint.xiaoai1",
+            "tui.install.hint.xiaoai2",
+            "tui.install.desc",
+        ]
+        .map(|key| Line::from(i18n::tr(key, lang)));
+        f.render_widget(
+            Paragraph::new(lines.to_vec()).style(theme::item_hint()),
+            hints,
         );
     }
 
@@ -975,6 +993,34 @@ mod tests {
             assert_eq!(rows.contains(&PatchRow::Camera), legacy);
             assert_eq!(rows.contains(&PatchRow::ControlCenter), !legacy);
         }
+    }
+
+    #[test]
+    fn installer_navigation_preserves_the_actual_selection_across_refresh() {
+        let mut app = App::new(Lang::Zh, ops::InstallationStatus::default);
+        app.tab = Tab::Install;
+        app.handle_key(KeyCode::Enter);
+        assert!(app.operation.is_none());
+        let manager = ops::InstallerCandidate {
+            family: ops::InstallerFamily::Manager,
+            path: "XiaomiPCManager.exe".into(),
+        };
+        let xiaoai = ops::InstallerCandidate {
+            family: ops::InstallerFamily::Xiaoai,
+            path: "XiaoaiAgent_master.exe".into(),
+        };
+        app.set_status(ops::InstallationStatus {
+            installers: vec![manager, xiaoai.clone()],
+            ..Default::default()
+        });
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Down);
+        assert_eq!(app.installers[app.install_idx], xiaoai);
+        app.set_status(ops::InstallationStatus {
+            installers: vec![xiaoai],
+            ..Default::default()
+        });
+        assert_eq!(app.install_idx, 0);
     }
 
     #[test]
