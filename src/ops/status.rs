@@ -148,7 +148,7 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &
             push_locale_status(&component.join(locale::TARGET_DLL), out);
             if install::is_manager_60(&version) {
                 let path = version.join(crate::patches::control_center::TARGET_DLL);
-                match super::describe_control_center(&path) {
+                match super::describe_control_center(&path, false) {
                     Ok(lines) => out.extend(lines),
                     Err(e) => out.push(format!("  控制中心读取失败：{e:#}")),
                 }

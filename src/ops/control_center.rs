@@ -38,14 +38,41 @@ fn target(explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn describe_control_center(path: &Path) -> Result<Vec<String>> {
+/// 名称仅用于展示。是否可修改仍由补丁层的签名和方法体检查决定。
+fn check_name(method: &str) -> &str {
+    match method {
+        "IsPortraitCenterSupported" => "人像居中",
+        "IsNoiseReductionSupported" => "AI 降噪",
+        "IsSmartTrackSupported" => "智能跟踪拾音",
+        "IsControlCenterSmartTrackSupported" => "控制中心智能跟踪入口",
+        "IsSubtitleTranscriptionSupported" => "字幕转录",
+        "IsNfcShareSupported" => "NFC 分享",
+        "IsTouchpadInstallationGuideSupported" => "触控板安装引导",
+        _ => method,
+    }
+}
+
+pub(super) fn describe_control_center(path: &Path, show_methods: bool) -> Result<Vec<String>> {
     let status = control_center::current_state(path)?;
     let mut lines = vec![format!(
         "  控制中心功能解锁：{}（已应用 {}/{} 项）",
         status.state.label(),
-        status.applied,
-        status.eligible
+        status.applied(),
+        status.checks.len()
     )];
+    for check in status.checks {
+        let state = if check.applied {
+            "已应用"
+        } else {
+            "未应用"
+        };
+        let name = check_name(&check.method);
+        let mut line = format!("    {state} · {name}");
+        if show_methods && name != check.method {
+            line.push_str(&format!("（{}）", check.method));
+        }
+        lines.push(line);
+    }
     lines.extend(status.skipped.into_iter().map(|s| format!("    跳过：{s}")));
     Ok(lines)
 }
@@ -53,7 +80,7 @@ pub(super) fn describe_control_center(path: &Path) -> Result<Vec<String>> {
 pub fn control_center_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
     let path = target(dll)?;
     let mut lines = vec![format!("目标：{}", path.display())];
-    lines.extend(describe_control_center(&path)?);
+    lines.extend(describe_control_center(&path, true)?);
     Ok(lines)
 }
 
@@ -66,7 +93,12 @@ pub fn apply_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<S
             lines.push(format!(
                 "已更新 {} 项：{}",
                 report.changed.len(),
-                report.changed.join("、")
+                report
+                    .changed
+                    .iter()
+                    .map(|method| check_name(method))
+                    .collect::<Vec<_>>()
+                    .join("、")
             ));
         } else if !install::backup_path(&path).is_file() {
             lines.push("未找到本工具的原始备份，请用原工具还原或修复安装。".into());

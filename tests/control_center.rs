@@ -15,7 +15,7 @@ use std::{
 };
 
 /// 只编译测试源码，不加载或执行待修改的 DLL。
-fn fixture(dir: &Path, platform: &str, duplicate: bool) -> PathBuf {
+fn fixture(dir: &Path, platform: &str, define: Option<&str>) -> PathBuf {
     let target = dir.join(control::TARGET_DLL);
     let csc = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
@@ -30,8 +30,8 @@ fn fixture(dir: &Path, platform: &str, duplicate: bool) -> PathBuf {
             "/out:XiaomiPCManager.dll",
         ])
         .arg(format!("/platform:{platform}"));
-    if duplicate {
-        compiler.arg("/define:DUPLICATE");
+    if let Some(name) = define {
+        compiler.arg(format!("/define:{name}"));
     }
     fs::write(
         dir.join("ControlCenter.cs"),
@@ -47,12 +47,13 @@ fn fixture(dir: &Path, platform: &str, duplicate: bool) -> PathBuf {
 fn both_managed_formats_support_six_features_and_leave_unknowns_untouched() {
     for platform in ["anycpu", "x64"] {
         let temp = tempfile::tempdir().unwrap();
-        let path = fixture(temp.path(), platform, false);
+        let path = fixture(temp.path(), platform, None);
         let before = fs::read(&path).unwrap();
         let bak = install::backup_path(&path);
         let status = control::current_state(&path).unwrap();
         assert_eq!(status.state, PatchState::Original);
-        assert_eq!(status.eligible, 6);
+        assert_eq!(status.checks.len(), 6);
+        assert_eq!(status.applied(), 0);
         assert_eq!(status.skipped.len(), 3);
         assert!(!bak.exists());
         let report = control::apply(&path).unwrap();
@@ -74,11 +75,11 @@ fn both_managed_formats_support_six_features_and_leave_unknowns_untouched() {
             let start = pe.rva_to_offset(method.location.body_rva).unwrap();
             let range = dotnet::MethodHeader::parse(&before, start).unwrap().code;
             if [
-                "IsCaptionsSupported",
+                "IsSubtitleTranscriptionSupported",
                 "IsNoiseReductionSupported",
-                "IsTrackingSupported",
-                "IsRecordingSupported",
-                "IsCameraSupported",
+                "IsSmartTrackSupported",
+                "IsTouchpadInstallationGuideSupported",
+                "IsPortraitCenterSupported",
                 "IsNfcShareSupported",
             ]
             .contains(&method.name)
@@ -106,13 +107,13 @@ fn both_managed_formats_support_six_features_and_leave_unknowns_untouched() {
 #[test]
 fn rejects_ambiguous_types_and_external_changes_before_writing() {
     let temp = tempfile::tempdir().unwrap();
-    let path = fixture(temp.path(), "anycpu", true);
+    let path = fixture(temp.path(), "anycpu", Some("DUPLICATE"));
     let before = fs::read(&path).unwrap();
     assert!(control::apply(&path).is_err());
     assert!(!install::backup_path(&path).exists());
     assert_eq!(fs::read(&path).unwrap(), before);
 
-    let path = fixture(temp.path(), "anycpu", false);
+    let path = fixture(temp.path(), "anycpu", None);
     control::apply(&path).unwrap();
     let mut changed = fs::read(&path).unwrap();
     changed.extend_from_slice(b"another change");
@@ -128,7 +129,7 @@ fn rejects_ambiguous_types_and_external_changes_before_writing() {
 #[test]
 fn non_il_and_ready_to_run_images_are_never_modified() {
     let temp = tempfile::tempdir().unwrap();
-    let path = fixture(temp.path(), "x64", false);
+    let path = fixture(temp.path(), "x64", None);
     let pe = PeImage::parse_managed(fs::read(&path).unwrap()).unwrap();
     let cli = pe.rva_to_offset(pe.data_directory(dir::CLR).0).unwrap();
     for (offset, value) in [(16, 0), (64, 1)] {
@@ -150,7 +151,7 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
     let temp = tempfile::tempdir().unwrap();
     let version = temp.path().join("6.0.2.30");
     fs::create_dir_all(&version).unwrap();
-    let path = fixture(&version, "anycpu", false);
+    let path = fixture(&version, "anycpu", None);
     let original = fs::read(&path).unwrap();
     let foreign = path.with_extension("dll.bak");
     fs::write(&foreign, b"do not claim").unwrap();
@@ -218,16 +219,30 @@ mod cli {
     #[test]
     fn v6_control_center_and_region_are_independent_and_reversible() {
         let root = tempfile::tempdir().unwrap();
-        let version = root.path().join("含空格的测试 目录").join("6.0.2.30");
+        let version = root.path().join("含空格的测试 目录").join("6.0.2.47");
         let component = version.join("MiSmartShare");
         fs::create_dir_all(&component).unwrap();
-        let control = fixture(&version, "x64", false);
+        let control = fixture(&version, "x64", Some("EXTRA_CONTROL"));
         let original = fs::read(&control).unwrap();
         let region = component.join("micont_rtm.dll");
         let geo = mipcmanager_patch::infra::bytes::utf16z(r"Control Panel\International\Geo");
         fs::write(&region, &geo).unwrap();
 
-        assert!(run(&control, "control-center", "status", &[], true).contains("0/6"));
+        let initial = run(&control, "control-center", "status", &[], true);
+        assert!(initial.contains("0/7"), "{initial}");
+        for label in [
+            "人像居中",
+            "AI 降噪",
+            "字幕转录",
+            "NFC 分享",
+            "触控板安装引导",
+            "智能跟踪拾音",
+            "控制中心智能跟踪入口",
+        ] {
+            assert!(initial.contains(label), "{label}: {initial}");
+        }
+        assert!(initial.contains("IsControlCenterSmartTrackSupported"));
+        assert!(initial.contains("IsGuardedSupported"));
         run(
             &control,
             "control-center",
@@ -242,7 +257,9 @@ mod cli {
         assert_ne!(patched, original);
         assert_eq!(fs::read(&region).unwrap(), geo);
         run(&control, "control-center", "apply", &[], true);
-        assert!(run(&control, "control-center", "status", &[], true).contains("6/6"));
+        let applied = run(&control, "control-center", "status", &[], true);
+        assert!(applied.contains("7/7"));
+        assert!(applied.contains("已应用 · 字幕转录"));
 
         run(&region, "locale", "apply", &["--region", "12"], false);
         assert!(!install::backup_path(&region).exists());

@@ -18,11 +18,22 @@ const STATIC_BOOL_STRING: &[u8] = &[0, 1, 2, 14];
 const RETURN_TRUE: [u8; 2] = [0x17, 0x2a];
 
 #[derive(Debug)]
+pub struct CheckStatus {
+    pub method: String,
+    pub applied: bool,
+}
+
+#[derive(Debug)]
 pub struct Status {
     pub state: PatchState,
-    pub eligible: usize,
-    pub applied: usize,
+    pub checks: Vec<CheckStatus>,
     pub skipped: Vec<String>,
+}
+
+impl Status {
+    pub fn applied(&self) -> usize {
+        self.checks.iter().filter(|entry| entry.applied).count()
+    }
 }
 
 #[derive(Debug)]
@@ -153,8 +164,7 @@ fn transform(bytes: &mut Vec<u8>) -> Result<Report> {
 pub fn current_state(path: &Path) -> Result<Status> {
     let empty = |state, skipped| Status {
         state,
-        eligible: 0,
-        applied: 0,
+        checks: Vec::new(),
         skipped,
     };
     if !path.try_exists()? {
@@ -191,8 +201,13 @@ pub fn current_state(path: &Path) -> Result<Status> {
     };
     Ok(Status {
         state,
-        eligible,
-        applied,
+        checks: sites
+            .into_iter()
+            .map(|site| CheckStatus {
+                method: site.name,
+                applied: site.applied,
+            })
+            .collect(),
         skipped,
     })
 }
