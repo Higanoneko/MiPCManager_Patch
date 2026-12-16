@@ -12,17 +12,17 @@ use std::time::{Duration, Instant};
 const MSIX_PACKAGE_NAME: &str = "5f71dad9-3e77-4ada-9fad-12c2e761288f";
 
 /// PcContinuity 相关服务。
-const PC_CONTINUITY_SERVICES: &[&str] = &["micont_service", "MiPcContinuityService"];
+const PC_CONTINUITY_SERVICES: &[&str] = &["MiPcContinuityService", "micont_service"];
 
 /// MiPCManager 主程序自身服务（不含可选子产品 AIService / MiService）。
 const MIPC_MANAGER_CORE_SERVICES: &[&str] = &[
     "MAFSvr",
     "MiDeviceService",
     "MiPlayCastService",
-    "micont_service",
-    "dist_service",
-    "DistributedService",
     "handoff_service",
+    "DistributedService",
+    "dist_service",
+    "micont_service",
 ];
 
 const AI_SERVICE_ROOT: &str = r"C:\Program Files\MI\AIService";
@@ -267,6 +267,7 @@ enum SubUninstallOutcome {
 trait UninstallHost {
     fn run_uninstaller(&self, exe: &Path) -> Result<bool>;
     fn remove_service(&self, name: &str) -> Result<bool>;
+    fn remove_logon_check(&self, root: &Path) -> Result<bool>;
     fn program_data_mi_dir(&self) -> PathBuf;
     fn local_appdata_dir(&self) -> Option<PathBuf>;
     fn sleep_post_uninstall(&self);
@@ -281,6 +282,10 @@ impl UninstallHost for WindowsUninstallHost {
 
     fn remove_service(&self, name: &str) -> Result<bool> {
         remove_service(name)
+    }
+
+    fn remove_logon_check(&self, root: &Path) -> Result<bool> {
+        crate::patches::continuity::remove_owned_guard(root)
     }
 
     fn program_data_mi_dir(&self) -> PathBuf {
@@ -354,7 +359,7 @@ impl UninstallPlan {
             Product::Continuity => "",
         };
         format!(
-            "将卸载{}\n\n版本目录：{}{}\n将清理相关服务和临时文件。\n\n此操作不可逆！",
+            "将卸载{}\n\n版本目录：{}{}\n将清理相关服务、临时文件和本工具为该安装创建的登录检查。\n\n此操作不可逆！",
             self.product.label(),
             self.version.display(),
             components
@@ -385,6 +390,7 @@ impl UninstallPlan {
         host: &dyn UninstallHost,
     ) -> Result<Vec<String>> {
         let label = self.product.label();
+        let root = self.version.parent().context("无法确定产品安装根目录")?;
         let exe = self.version.join("uninstall.exe");
         let mut log = vec![
             format!("开始卸载{label}：{}", self.version.display()),
@@ -412,7 +418,7 @@ impl UninstallPlan {
                 mi: false,
             },
         };
-        cleanup.run(&mut log, host)?;
+        cleanup.run(root, &mut log, host)?;
         log.push(format!("✓ {label}卸载完成"));
         Ok(log)
     }
@@ -426,29 +432,37 @@ struct Cleanup {
 }
 
 impl Cleanup {
-    fn run(&self, log: &mut Vec<String>, host: &dyn UninstallHost) -> Result<()> {
+    fn run(&self, root: &Path, log: &mut Vec<String>, host: &dyn UninstallHost) -> Result<()> {
         log.push("  正在移除服务…".into());
         let mut services = Vec::new();
         if self.ai {
             services.push("AIService");
         }
-        if self.mi {
-            services.push("MiService");
-        }
         services.extend_from_slice(match self.product {
             Product::Manager => MIPC_MANAGER_CORE_SERVICES,
             Product::Continuity => PC_CONTINUITY_SERVICES,
         });
+        // 先移除依赖方，最后才轮到核心服务依赖的 MiService。
+        if self.mi {
+            services.push("MiService");
+        }
         let mut report = CleanupReport {
             log,
             failures: Vec::new(),
         };
+        report.record("局域网互联登录检查".into(), host.remove_logon_check(root));
         for name in services {
             report.record(format!("服务 {name}"), host.remove_service(name));
         }
         host.sleep_post_uninstall();
         report.log.push("  正在清理文件…".into());
         self.cleanup_directories(&mut report, host);
+        if report.failures.is_empty() {
+            report.record(
+                "局域网互联恢复记录".into(),
+                crate::patches::continuity::remove_recovery_file(root),
+            );
+        }
         if !report.failures.is_empty() {
             bail!(
                 "主程序已卸载，以下项目清理失败：\n{}",

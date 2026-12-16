@@ -23,6 +23,7 @@ struct MockUninstallHost {
     main_removed: bool,
     main_exit_err: bool,
     removed_services: RefCell<Vec<String>>,
+    removed_checks: RefCell<Vec<PathBuf>>,
 }
 
 impl UninstallHost for MockUninstallHost {
@@ -35,6 +36,11 @@ impl UninstallHost for MockUninstallHost {
 
     fn remove_service(&self, name: &str) -> Result<bool> {
         self.removed_services.borrow_mut().push(name.to_string());
+        Ok(true)
+    }
+
+    fn remove_logon_check(&self, root: &Path) -> Result<bool> {
+        self.removed_checks.borrow_mut().push(root.to_path_buf());
         Ok(true)
     }
 
@@ -97,6 +103,7 @@ fn manager_uninstall_uses_the_registered_version_even_with_a_newer_leftover() {
         main_removed: false,
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
+        removed_checks: RefCell::default(),
     };
     let error = UninstallPlan::from_roots(Some(&manager), None)
         .unwrap()
@@ -108,6 +115,7 @@ fn manager_uninstall_uses_the_registered_version_even_with_a_newer_leftover() {
         .unwrap_err();
     assert!(error.to_string().contains("6.0.0.39"), "{error:#}");
     assert!(host.removed_services.borrow().is_empty());
+    assert!(host.removed_checks.borrow().is_empty());
 }
 
 #[test]
@@ -128,6 +136,7 @@ fn aborted_main_uninstaller_does_not_delete_services_or_data() {
         main_removed: false,
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
+        removed_checks: RefCell::default(),
     };
     let err = UninstallPlan::from_roots(Some(&install_root), None)
         .unwrap()
@@ -135,6 +144,7 @@ fn aborted_main_uninstaller_does_not_delete_services_or_data() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("未确认完成"));
     assert!(host.removed_services.borrow().is_empty());
+    assert!(host.removed_checks.borrow().is_empty());
     assert!(program_data_mi.join("Lyra").is_dir());
     assert!(program_data_mi.join("XiaoaiAgent").is_dir());
 
@@ -163,12 +173,21 @@ fn confirmed_uninstall_preserves_unrelated_mi_data_and_nonempty_parent_temp() {
         main_removed: true,
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
+        removed_checks: RefCell::default(),
     };
     UninstallPlan::from_roots(Some(&install_root), None)
         .unwrap()
         .execute_with(&root.join("AIService"), &root.join("MiService"), &host)
         .unwrap();
 
+    assert_eq!(
+        &*host.removed_checks.borrow(),
+        std::slice::from_ref(&install_root)
+    );
+    let services = host.removed_services.borrow();
+    let position = |name: &str| services.iter().position(|s| s == name).unwrap();
+    assert!(position("handoff_service") < position("micont_service"));
+    assert!(position("micont_service") < position("MiService"));
     assert!(!program_data_mi.join("Lyra").exists());
     assert!(
         program_data_mi.join("XiaoaiAgent").is_dir(),
@@ -219,6 +238,13 @@ fn nonzero_selfdelete_cleanup_failure_and_cancelled_subproduct_checks() {
             }
             Ok(true)
         }
+        fn remove_logon_check(&self, _root: &Path) -> Result<bool> {
+            if self.fail_cleanup {
+                bail!("simulated logon task failure");
+            }
+            Ok(true)
+        }
+
         fn program_data_mi_dir(&self) -> PathBuf {
             self.temp.join("ProgramData").join("MI")
         }
@@ -239,10 +265,16 @@ fn nonzero_selfdelete_cleanup_failure_and_cancelled_subproduct_checks() {
         removed: RefCell::new(Vec::new()),
         fail_cleanup: true,
     };
+    let recovery = temp2
+        .join("XiaomiPCManager")
+        .join(".mipcm_continuity_services");
+    fs::write(&recovery, "version=1\nservice=micont_service|auto|").unwrap();
     let res2 = UninstallPlan::from_roots(Some(&temp2.join("XiaomiPCManager")), None)
         .unwrap()
         .execute_with(&temp2.join("AIService"), &temp2.join("MiService"), &host2);
-    assert!(res2.is_err());
+    let err = format!("{:#}", res2.unwrap_err());
+    assert!(err.contains("service cleanup failure") && err.contains("logon task failure"));
+    assert!(recovery.is_file(), "清理失败时不得删除互联恢复数据");
     fs::remove_dir_all(temp2).unwrap();
 
     // 3. AIService 卸载取消时必须保留 AIService 数据、服务与 AIServiceTMPX
@@ -291,18 +323,23 @@ fn continuity_cleanup_keeps_manager_services_and_files() {
         main_removed: true,
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
+        removed_checks: RefCell::default(),
     };
     fs::create_dir_all(&version).unwrap();
     fs::write(version.join("uninstall.exe"), b"fixture").unwrap();
     for name in ["PcContinuity", "AIService", "MiService", "XiaomiPcManager"] {
         fs::create_dir_all(host.program_data_mi.join(name)).unwrap();
     }
+    let recovery = root.join(".mipcm_continuity_services");
+    fs::write(&recovery, "version=1\nservice=micont_service|auto|").unwrap();
     let plan = UninstallPlan::from_roots(None, Some(&root)).unwrap();
     assert!(plan.description().contains("2.0.0.1"));
     assert!(!plan.description().contains("AIService"));
     plan.execute_with(&temp.path().join("ai"), &temp.path().join("mi"), &host)
         .unwrap();
     assert_eq!(&*host.removed_services.borrow(), PC_CONTINUITY_SERVICES);
+    assert_eq!(&*host.removed_checks.borrow(), std::slice::from_ref(&root));
+    assert!(!recovery.exists());
     assert!(!host.program_data_mi.join("PcContinuity").exists());
     for name in ["AIService", "MiService", "XiaomiPcManager"] {
         assert!(host.program_data_mi.join(name).is_dir());
@@ -354,6 +391,7 @@ fn file_cleanup_errors_are_reported_even_after_main_uninstall_succeeds() {
         main_removed: true,
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
+        removed_checks: RefCell::default(),
     };
     fs::create_dir_all(&version).unwrap();
     fs::write(version.join("uninstall.exe"), b"fixture").unwrap();
@@ -381,6 +419,7 @@ fn unreadable_component_layout_preserves_its_service_and_data() {
         main_removed: true,
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
+        removed_checks: RefCell::default(),
     };
     let ai = temp.path().join("AIService");
     fs::create_dir_all(&version).unwrap();

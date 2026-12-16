@@ -245,3 +245,22 @@ fn status_is_read_only_including_pending_and_conflict_diagnostics() {
     assert_eq!(host.live(), before);
     assert_eq!(state::read(tmp.path(), &before).unwrap(), saved);
 }
+
+#[test]
+fn cleanup_removes_only_known_tasks_and_valid_recovery_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Fake::new();
+    host.guard.set(Guard::Other);
+    assert!(!remove_guard(&host, tmp.path()).unwrap());
+    assert_eq!(host.guard.get(), Guard::Other);
+    host.guard.set(Guard::Owned);
+    assert!(remove_guard(&host, tmp.path()).unwrap());
+    assert!(!remove_guard(&host, tmp.path()).unwrap());
+    let unexpected = tmp.path().join(".mipcm_continuity_services");
+    std::fs::write(&unexpected, "external data").unwrap();
+    assert!(remove_recovery_file(tmp.path()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&unexpected).unwrap(),
+        "external data"
+    );
+}

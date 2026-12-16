@@ -153,9 +153,7 @@ pub fn revert(root: &Path, restart: bool) -> Result<Vec<String>> {
 }
 
 fn operate(root: &Path, action: Action, restart: bool) -> Result<Vec<String>> {
-    crate::infra::service::exclusive(LOCK, || {
-        transaction::run(&platform::System, root, action, restart)
-    })
+    exclusive(|| transaction::run(&platform::System, root, action, restart))
 }
 
 #[derive(Debug)]
@@ -256,4 +254,33 @@ fn status(host: &dyn Host, root: &Path) -> Result<Status> {
         }
     }
     Ok(Status { available, lines })
+}
+
+pub(crate) fn exclusive<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
+    crate::infra::service::exclusive(LOCK, action)
+}
+
+/// 只在已确认主产品卸载成功后调用。任务名相同但归属不同的任务保留。
+pub(crate) fn remove_owned_guard(root: &Path) -> Result<bool> {
+    remove_guard(&platform::System, root)
+}
+
+fn remove_guard(host: &dyn Host, root: &Path) -> Result<bool> {
+    if host.guard(root)? != Guard::Owned {
+        return Ok(false);
+    }
+    host.set_guard(root, false)?;
+    anyhow::ensure!(
+        host.guard(root)? == Guard::Absent,
+        "未能删除局域网互联登录检查"
+    );
+    Ok(true)
+}
+
+pub(crate) fn remove_recovery_file(root: &Path) -> Result<bool> {
+    // 保留无法确认为本工具所写的同名文件。
+    if state::read(root, &Inventory::default())?.is_none() {
+        return Ok(false);
+    }
+    state::remove(root)
 }

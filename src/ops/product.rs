@@ -92,7 +92,7 @@ pub fn prepare_uninstall_product() -> Result<UninstallPlan> {
 
 /// 只接受已经展示的计划，执行时再次检查目标是否发生变化。
 pub fn uninstall_product(plan: UninstallPlan) -> Result<Vec<String>> {
-    plan.execute()
+    crate::patches::continuity::exclusive(|| plan.execute())
 }
 
 // ===================== 安装 =====================
