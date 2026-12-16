@@ -1,7 +1,8 @@
-//! 临时停止正在运行的服务，并在操作完成或回滚后恢复其运行状态。
-//! 不修改启动类型、依赖关系或登录任务。
+//! Windows 服务的类型化配置、只读快照和启停操作。业务层决定要操作的服务。
 
 use anyhow::{Context, Result};
+mod config;
+pub(crate) use config::{Config, Snapshot, Start};
 
 trait Service {
     fn running(&self) -> Result<bool>;
@@ -63,8 +64,16 @@ pub(crate) fn with_stopped(
     result.with_context(|| format!("服务 {name} 关联操作未完成"))
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub(crate) use windows::{exclusive, query, start, stop, write_step};
+
+#[cfg(not(windows))]
+pub(crate) fn exclusive<T>(_name: &str, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    action()
+}
 
 #[cfg(test)]
 pub(crate) use tests::simulate_failed_restart;

@@ -1,5 +1,6 @@
 //! 按功能组织补丁，通用文件和字节处理由 [`crate::install`] 与 [`crate::infra`] 提供。
 //!
+//! - [`continuity`] 配置局域网互联服务的启动顺序与登录检查。
 //! - [`control_center`] 解锁管家 6.0 的控制中心功能，保留真实机型。
 //! - [`locale`] 处理管家 6.0、旧版管家和独立互联的地区设置。
 //! - [`device`] 处理旧版设备伪装和遗留代理还原。
@@ -11,6 +12,7 @@
 pub mod ai;
 pub mod audio;
 pub mod camera;
+pub mod continuity;
 pub mod control_center;
 pub mod device;
 pub mod hotkey;

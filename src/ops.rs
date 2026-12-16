@@ -52,7 +52,7 @@ fn describe_locale(path: &Path) -> Result<Vec<String>> {
 }
 
 /// 各功能在打补丁前需要关闭的进程（不含扩展名）。补丁后由用户手动重新打开。
-pub const PROC_LOCALE: &[&str] = &["micont_service"];
+pub const PROC_LOCALE: &[&str] = &[crate::patches::continuity::CORE_SERVICE];
 pub const PROC_CAMERA: &[&str] = &["XiaomiPcManager"];
 pub const PROC_HOTKEY: &[&str] = &["XiaomiPcManager", "XiaomiPcHost"];
 pub const PROC_AUDIO: &[&str] = &["MiPCAudio", "MiPlayCastService", "MAFSvr", "MASFvr"];
@@ -121,9 +121,7 @@ fn run_locale(plan: &locale::Plan, no_kill: bool) -> Result<Vec<String>> {
         &mut log,
         || {
             if plan.v6 && plan.changed() && !no_kill {
-                crate::infra::service::with_stopped(PROC_LOCALE[0], |resume| {
-                    plan.commit_with(resume)
-                })
+                crate::patches::continuity::with_stopped(|resume| plan.commit_with(resume))
             } else {
                 plan.commit_with(|| Ok(false))
             }

@@ -1,4 +1,4 @@
-use super::Service;
+use super::{Config, Service, Snapshot, Start};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io, ptr,
@@ -26,6 +26,7 @@ impl Handle {
             return Err(io::Error::last_os_error()).context("无法连接服务管理器");
         }
         let manager = Handle(manager);
+        ensure!(!name.is_empty() && !name.contains('\0'), "服务名无效");
         let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
         // SAFETY: manager 存活，服务名是 NUL 结尾的 UTF-16 字符串。
         let service = unsafe { OpenServiceW(manager.0, name.as_ptr(), access) };
@@ -82,5 +83,248 @@ impl Service for Handle {
         }
         ensure!(self.running()?, "互联服务未能启动");
         Ok(())
+    }
+}
+
+const CONFIG_BYTES: usize = 8192;
+
+fn dependencies(mut data: &[u16]) -> Result<Vec<String>> {
+    let mut result = Vec::new();
+    while let Some(len) = data.iter().position(|&unit| unit == 0) {
+        if len == 0 {
+            return Ok(result);
+        }
+        result.push(String::from_utf16(&data[..len]).context("依赖名称不是有效的 UTF-16")?);
+        data = &data[len + 1..];
+    }
+    bail!("服务依赖列表未终止")
+}
+
+fn multi_sz(names: &[String]) -> Vec<u16> {
+    let mut data: Vec<_> = names
+        .iter()
+        .flat_map(|name| name.encode_utf16().chain([0]))
+        .collect();
+    if data.is_empty() {
+        data.push(0);
+    }
+    data.push(0);
+    data
+}
+
+impl Handle {
+    fn config(&self) -> Result<Config> {
+        // QueryServiceConfigW 上限 8 KiB。用对齐的缓冲区同时容纳结构体和结尾的字符串。
+        let mut buffer = [0u64; CONFIG_BYTES / 8];
+        let raw = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        let mut needed = 0;
+        // SAFETY: 缓冲区满足结构体的对齐要求，字节数与实际容量一致。
+        if unsafe { QueryServiceConfigW(self.0, raw, CONFIG_BYTES as u32, &mut needed) } == 0 {
+            return Err(io::Error::last_os_error()).context("读取服务配置失败");
+        }
+        // SAFETY: 上面的调用成功，所有字符串均只在 buffer 存活期间读取。
+        let info = unsafe { &*raw };
+        ensure!(
+            info.dwServiceType & SERVICE_WIN32 != 0,
+            "只支持 Windows 用户态服务"
+        );
+        let start = match info.dwStartType {
+            SERVICE_AUTO_START => Start::Auto,
+            SERVICE_DEMAND_START => Start::Manual,
+            SERVICE_DISABLED => Start::Disabled,
+            _ => bail!("服务启动类型不受支持"),
+        };
+        let deps = info.lpDependencies;
+        let dependencies = if deps.is_null() {
+            Vec::new()
+        } else {
+            let base = raw as usize;
+            let end = base + CONFIG_BYTES;
+            let addr = deps as usize;
+            ensure!(
+                addr >= base + size_of::<QUERY_SERVICE_CONFIGW>()
+                    && addr < end
+                    && deps.is_aligned(),
+                "服务依赖指针越界"
+            );
+            // SAFETY: 上面已验证地址和对齐；按剩余字节数限制 MULTI_SZ，不读缓冲区外的数据。
+            dependencies(unsafe { std::slice::from_raw_parts(deps, (end - addr) / 2) })?
+        };
+        let mut flag = SERVICE_DELAYED_AUTO_START_INFO::default();
+        // SAFETY: 查询的是与输出结构体对应的配置项，已提供完整的可写缓冲区。
+        if unsafe {
+            QueryServiceConfig2W(
+                self.0,
+                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                ptr::from_mut(&mut flag).cast(),
+                size_of_val(&flag) as u32,
+                &mut needed,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error()).context("读取服务延迟启动标志失败");
+        }
+        let config = Config {
+            start,
+            delayed: flag.fDelayedAutostart != 0,
+            dependencies,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn pid(&self) -> Result<Option<u32>> {
+        let mut status = SERVICE_STATUS_PROCESS::default();
+        let mut needed = 0;
+        // SAFETY: SC_STATUS_PROCESS_INFO 输出到同类型的结构体，未保存任何外部指针。
+        if unsafe {
+            QueryServiceStatusEx(
+                self.0,
+                SC_STATUS_PROCESS_INFO,
+                ptr::from_mut(&mut status).cast(),
+                size_of_val(&status) as u32,
+                &mut needed,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error()).context("读取服务进程状态失败");
+        }
+        match status.dwCurrentState {
+            SERVICE_RUNNING if status.dwProcessId != 0 => Ok(Some(status.dwProcessId)),
+            SERVICE_STOPPED => Ok(None),
+            _ => bail!("服务正处于过渡或暂停状态，请稍后重试"),
+        }
+    }
+}
+
+pub(crate) fn query(name: &str) -> Result<Option<Snapshot>> {
+    Handle::open_with(name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS)?
+        .map(|handle| {
+            Ok(Snapshot {
+                config: handle.config()?,
+                pid: handle.pid()?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) fn stop(name: &str, expected_pid: u32) -> Result<()> {
+    let handle = Handle::open(name)?.context("要停止的服务不存在")?;
+    ensure!(handle.pid()? == Some(expected_pid), "服务进程已变化");
+    handle.stop()
+}
+
+pub(crate) fn start(name: &str) -> Result<()> {
+    Handle::open(name)?.context("要恢复的服务不存在")?.start()
+}
+
+pub(crate) fn write_step(name: &str, before: &Config, after: &Config) -> Result<()> {
+    after.validate()?;
+    ensure!(
+        before.steps_to(after).len() == 1,
+        "每步只允许修改一类服务配置"
+    );
+    let handle = Handle::open_with(name, SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG)?
+        .context("要修改的服务已不存在")?;
+    ensure!(handle.config()? == *before, "服务配置在操作期间发生变化");
+    let ok = if before.delayed != after.delayed {
+        let flag = SERVICE_DELAYED_AUTO_START_INFO {
+            fDelayedAutostart: after.delayed.into(),
+        };
+        // SAFETY: 只提交与指定配置项对应的延迟启动标志。
+        unsafe {
+            ChangeServiceConfig2W(
+                handle.0,
+                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                ptr::from_ref(&flag).cast(),
+            )
+        }
+    } else {
+        let start = match after.start {
+            Start::Auto => SERVICE_AUTO_START,
+            Start::Manual => SERVICE_DEMAND_START,
+            Start::Disabled => SERVICE_DISABLED,
+        };
+        let deps = multi_sz(&after.dependencies);
+        let dependencies = if before.dependencies == after.dependencies {
+            ptr::null()
+        } else {
+            deps.as_ptr()
+        };
+        // SAFETY: 依赖列表是双 NUL 结尾，未修改的参数均传 NO_CHANGE 或空指针。
+        unsafe {
+            ChangeServiceConfigW(
+                handle.0,
+                SERVICE_NO_CHANGE,
+                start,
+                SERVICE_NO_CHANGE,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                dependencies,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            )
+        }
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error()).context("写入服务配置失败");
+    }
+    ensure!(handle.config()? == *after, "写入后的服务配置与预期不一致");
+    Ok(())
+}
+
+/// 与其它前端及系统任务共用非阻塞互斥锁，不因并行操作覆盖第一次备份。
+pub(crate) fn exclusive<T>(name: &str, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0},
+        System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+    };
+    struct Lock(HANDLE);
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            // SAFETY: 本线程持有互斥锁，与成功等待一一对应。
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+    // SAFETY: 使用默认安全属性和有效的空终止名称。
+    let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error()).context("无法创建服务操作锁");
+    }
+    // SAFETY: handle 由 CreateMutexW 返回，当前线程没有等待其它锁。
+    match unsafe { WaitForSingleObject(handle, 0) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+            let _lock = Lock(handle);
+            action()
+        }
+        code => {
+            let error = io::Error::last_os_error();
+            // SAFETY: 未获得锁的所有权，只需关闭本次打开的句柄。
+            unsafe { CloseHandle(handle) };
+            if code == WAIT_FAILED {
+                return Err(error).context("无法获取服务操作锁");
+            }
+            bail!("已有互联维护操作正在执行，请稍后再试")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dependency_buffers_support_empty_lists_groups_and_non_ascii_names() {
+        assert_eq!(multi_sz(&[]), [0, 0]);
+        let names = vec!["RpcSs".into(), "+网络 服务".into()];
+        assert_eq!(dependencies(&multi_sz(&names)).unwrap(), names);
+        assert!(dependencies(&[65, 66]).is_err());
+        assert!(dependencies(&[65, 0]).is_err());
+        assert!(dependencies(&[0xd800, 0, 0]).is_err());
     }
 }

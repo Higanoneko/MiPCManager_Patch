@@ -2781,6 +2781,8 @@ dependencies = [
  "png",
  "ratatui",
  "rfd",
+ "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "sysinfo",
