@@ -127,13 +127,58 @@ pub fn apply(version_dir: &Path, mode: BroadcastMode) -> Result<Vec<(String, Fil
     Ok(results)
 }
 
-/// 还原两个目标文件（从备份恢复出厂字节）。
+/// 还原两个目标文件（预校验全部目标与备份存在后再写入，任一缺失或写入失败时保持原状不破坏）。
 pub fn revert(version_dir: &Path) -> Result<()> {
+    struct PendingRestore {
+        path: PathBuf,
+        bak: PathBuf,
+        current_bytes: Vec<u8>,
+        backup_bytes: Vec<u8>,
+    }
+
+    let mut items = Vec::with_capacity(2);
     for file in [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME] {
         let path = version_dir.join(file);
-        if path.exists() {
-            install::restore_backup(&path)?;
+        if !path.is_file() {
+            bail!(
+                "还原音频流转补丁失败：目标文件 {} 不存在，已中止以免部分还原或重建已移除文件",
+                path.display()
+            );
         }
+        let bak = install::backup_path(&path);
+        if !bak.is_file() {
+            bail!(
+                "还原音频流转补丁失败：缺少备份文件 {}，已中止以免部分还原",
+                bak.display()
+            );
+        }
+        let current_bytes = std::fs::read(&path)
+            .with_context(|| format!("读取目标文件失败：{}", path.display()))?;
+        let backup_bytes = std::fs::read(&bak)
+            .with_context(|| format!("读取备份文件失败：{}", bak.display()))?;
+        items.push(PendingRestore {
+            path,
+            bak,
+            current_bytes,
+            backup_bytes,
+        });
+    }
+
+    let mut written: Vec<usize> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if item.current_bytes != item.backup_bytes {
+            if let Err(err) = install::write_file_atomic(&item.path, &item.backup_bytes) {
+                for prev in written.into_iter().rev() {
+                    let _ = install::write_file_atomic(&items[prev].path, &items[prev].current_bytes);
+                }
+                return Err(err);
+            }
+            written.push(idx);
+        }
+    }
+
+    for item in items {
+        let _ = std::fs::remove_file(&item.bak);
     }
     Ok(())
 }
@@ -434,5 +479,55 @@ mod tests {
         assert!(validate_prefix("192.168.50.123/24").is_err());
         assert!(ipv4_prefix("192.168.50.123".parse().unwrap(), 0).is_err());
         assert!(ipv4_prefix("192.168.50.123".parse().unwrap(), 32).is_err());
+    }
+
+    #[test]
+    fn revert_requires_all_target_backups() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("mipcm_audio_rev_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(&dir).unwrap();
+        let dll = dir.join(TARGET_IDMRUNTIME);
+        let exe = dir.join(TARGET_MIPCAUDIO);
+        fs::write(&exe, b"changed-exe").unwrap();
+        fs::write(&dll, b"changed").unwrap();
+        fs::write(install::backup_path(&dll), b"original-dll").unwrap();
+
+        let err = revert(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains(TARGET_MIPCAUDIO));
+        assert_eq!(fs::read(&dll).unwrap(), b"changed", "缺少第二个备份时绝不能部分还原");
+        assert_eq!(fs::read(&exe).unwrap(), b"changed-exe");
+
+        fs::write(install::backup_path(&exe), b"original-exe").unwrap();
+        revert(&dir).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"original-exe");
+        assert_eq!(fs::read(&dll).unwrap(), b"original-dll");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn r2_revert_aborts_without_recreating_missing_exe() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("mipcm_audio_miss_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(TARGET_MIPCAUDIO);
+        let dll = dir.join(TARGET_IDMRUNTIME);
+        fs::write(install::backup_path(&exe), b"original-exe").unwrap();
+        fs::write(&dll, b"changed-dll").unwrap();
+        fs::write(install::backup_path(&dll), b"original-dll").unwrap();
+
+        let err = revert(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("不存在"));
+        assert!(!exe.exists(), "不得凭空重建已缺失的目标 EXE");
+        assert_eq!(fs::read(&dll).unwrap(), b"changed-dll");
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }

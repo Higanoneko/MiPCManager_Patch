@@ -6,39 +6,12 @@
 use crate::{
     devicelist,
     install::{self, pc_manager_installer, xiaoai_installer},
-    patches::{ai, audio, camera, camera::dotnet, device, hotkey, locale},
+    patches::{ai, audio, camera, camera::dotnet, continuity, device, hotkey, locale},
     uninstall,
 };
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// 小米电脑管家相关进程（不含扩展名），用于启动时全量关闭的兜底匹配。
-pub const PROC_MIPCM_ALL: &[&str] = &[
-    "XiaomiPcManager",
-    "XiaomiPcHost",
-    "micont_service",
-    "MiPCAudio",
-    "MiDistributedCameraBroker",
-    "MiDistributedCameraBroker32",
-    "MiHygieneBroker",
-    "MiPlayCastService",
-    "MiScreenShare",
-    "MiSmartShareDevice",
-    "MiSmartShareHandoff",
-    "mistreamservice",
-    "PcClipboard",
-    "PcyybAssistant",
-    "XaAppStore",
-    "handoff_svc",
-    "dist_service",
-    "DistributedService",
-    "MAFSvr",
-    "MASFvr",
-    "OSDLauncher",
-    "OSDUtility",
-    "SambaServer",
-];
 
 /// 各功能在打补丁前需要关闭的进程（不含扩展名）。补丁后由用户手动重新打开。
 pub const PROC_LOCALE: &[&str] = &["micont_service"];
@@ -81,10 +54,9 @@ pub fn xiaoai_available() -> bool {
         .is_some()
 }
 
-/// 启动时关闭所有小米电脑管家相关进程，返回提示（无进程被关闭时返回 None）。
-pub fn close_all_on_startup() -> Option<String> {
-    let n = install::kill_mipcmanager_processes(PROC_MIPCM_ALL);
-    (n > 0).then(|| format!("已关闭 {n} 个小米电脑管家相关进程。"))
+/// 是否探测到支持局域网互联修复的产品（小米电脑管家或小米互联）。
+pub fn continuity_available() -> bool {
+    install::find_install_root().is_some() || install::find_pc_continuity_root().is_some()
 }
 
 // ===================== 状态汇总 =====================
@@ -115,7 +87,11 @@ pub fn status_lines() -> Vec<String> {
                 let component = install::component_dir(&version);
                 out.push(format!("组件目录：{}", component.display()));
                 push_file_status(&component.join(locale::TARGET_DLL), &mut out);
-                out.push("  其他功能：当前产品仅支持地区伪装".to_string());
+                out.push(format!(
+                    "  局域网互联服务: {}",
+                    continuity::current_state_summary(&root)
+                ));
+                out.push("  其他功能：当前产品仅支持地区伪装与局域网互联修复".to_string());
             }
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
         }
@@ -167,13 +143,11 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
             } else {
                 push_file_status(&component.join(camera::TARGET_DLL), out);
             }
-            let hotkey_path = component.join(hotkey::TARGET_RELATIVE_PATH);
-            let hotkey_state = if hotkey_path.exists() {
-                hotkey::current_state(&hotkey_path)
+            let hotkey_state = match hotkey_file_for_version(&version) {
+                Some(hotkey_path) => hotkey::current_state(&hotkey_path)
                     .map(|state| state.label().to_string())
-                    .unwrap_or_else(|error| format!("读取失败：{error}"))
-            } else {
-                "目标文件不存在".to_string()
+                    .unwrap_or_else(|error| format!("读取失败：{error}")),
+                None => "目标文件不存在".to_string(),
             };
             out.push(format!("  鼠标快捷键: {hotkey_state}"));
             out.push("  -- 音频流转广播模式 --".to_string());
@@ -183,6 +157,10 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
             out.push(format!(
                 "     Wi-Fi 本地路由: {}",
                 audio::wifi_route_state(&component)
+            ));
+            out.push(format!(
+                "  局域网互联服务: {}",
+                continuity::current_state_summary(root)
             ));
             out.push("  -- 设备伪装（版本目录） --".to_string());
             let (dll_ok, model) = device::current_state(&version);
@@ -234,7 +212,7 @@ where
     } else {
         close_apps(op.procs, op.no_kill, log);
     }
-    let result = retry_patch_after_access_denied(op.procs, log, action)?;
+    let result = retry_patch_after_access_denied(op.procs, op.no_kill, log, action)?;
     log.extend(on_success(&result));
     Ok(())
 }
@@ -365,11 +343,7 @@ pub fn revert_camera(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>>
 // ===================== 鼠标快捷键 =====================
 
 pub fn apply_mouse_hotkeys(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    let dir = resolve_component_dir_or(dir)?;
-    let path = dir.join(hotkey::TARGET_RELATIVE_PATH);
-    if !path.is_file() {
-        bail!("在 {} 中未找到快捷键设置脚本", path.display());
-    }
+    let path = resolve_hotkey_file(dir)?;
     let mut log = Vec::new();
     run_patch(
         &PatchOp {
@@ -396,11 +370,7 @@ pub fn apply_mouse_hotkeys(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<St
 }
 
 pub fn revert_mouse_hotkeys(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    let dir = resolve_component_dir_or(dir)?;
-    let path = dir.join(hotkey::TARGET_RELATIVE_PATH);
-    if !path.is_file() {
-        bail!("在 {} 中未找到快捷键设置脚本", path.display());
-    }
+    let path = resolve_hotkey_file(dir)?;
     let mut log = Vec::new();
     run_patch(
         &PatchOp {
@@ -511,6 +481,165 @@ pub fn revert_audio(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> 
     log.push("✓ 已还原音频流转补丁（MiPCAudio.exe / idmruntime.dll）".to_string());
     log.push(RESTART_HINT.to_string());
     Ok(log)
+}
+
+// ===================== 局域网互联修复 =====================
+
+/// 修复同局域网设备无法互联：为 `micont_service` 及关联服务配置延迟启动与依赖关系，
+/// 注册用户登录桌面自愈守护任务 `\MiPCM_ContinuityLogonGuard`，并默认按依赖顺序重启服务以立即恢复设备发现。
+pub fn apply_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<String>> {
+    let state_dir = resolve_continuity_state_dir(dir)?;
+    let mut log = Vec::new();
+    run_patch(
+        &PatchOp {
+            procs: &[],
+            required: false,
+            no_kill: true,
+        },
+        &mut log,
+        || continuity::apply(&state_dir, !no_restart),
+        |outcome| {
+            let mut lines = Vec::new();
+            if outcome.configured.is_empty() {
+                lines
+                    .push("• 局域网互联服务已是推荐的延迟启动与依赖配置（跳过修改）。".to_string());
+            } else {
+                lines.push(format!(
+                    "✓ 已更新局域网互联服务配置（延迟启动 + 依赖链）：{}",
+                    outcome.configured.join(", ")
+                ));
+                if outcome.sso_service_present {
+                    lines.push(
+                        "  依赖顺序：MiService → micont_service → dist_service / DistributedService / handoff_service"
+                            .to_string(),
+                    );
+                } else {
+                    lines.push(
+                        "  已为 micont_service 启用延迟启动（当前未检测到可用 MiService）。"
+                            .to_string(),
+                    );
+                }
+            }
+            if !outcome.already_configured.is_empty() && !outcome.configured.is_empty() {
+                lines.push(format!(
+                    "  以下服务原本已是目标配置（跳过）：{}",
+                    outcome.already_configured.join(", ")
+                ));
+            }
+            if outcome.logon_task_created {
+                lines.push(format!(
+                    "✓ 已注册用户登录桌面自愈守护计划任务：{}（防锁屏提前启动失联）",
+                    continuity::LOGON_TASK_NAME
+                ));
+            } else if outcome.logon_task_updated {
+                lines.push(format!(
+                    "✓ 已刷新用户登录桌面自愈守护计划任务：{}",
+                    continuity::LOGON_TASK_NAME
+                ));
+            }
+            if outcome.state_saved {
+                lines.push(format!(
+                    "  已保存原始服务配置备份至：{}",
+                    state_dir.display()
+                ));
+            }
+            if !outcome.restarted.is_empty() {
+                lines.push(format!(
+                    "✓ 已按序重启服务：{}",
+                    outcome.restarted.join(" → ")
+                ));
+            }
+            lines
+        },
+    )?;
+    if no_restart {
+        log.push(
+            "提示：已更新服务启动配置与登录守护任务，请重启电脑或手动重启 XiaoMi Continuity Service 使其生效。"
+                .to_string(),
+        );
+    } else {
+        log.push(
+            "提示：局域网互联服务已按依赖顺序重启，并已开启登录自愈守护；如小米电脑管家已运行将自动重连，否则请手动启动。"
+                .to_string(),
+        );
+    }
+    Ok(log)
+}
+
+/// 按状态备份还原 `micont_service` 及关联服务的原始启动配置与依赖，并移除登录自愈守护任务。
+pub fn revert_continuity(dir: Option<PathBuf>, no_restart: bool) -> Result<Vec<String>> {
+    let state_dir = resolve_continuity_state_dir(dir)?;
+    let mut log = Vec::new();
+    run_patch(
+        &PatchOp {
+            procs: &[],
+            required: false,
+            no_kill: true,
+        },
+        &mut log,
+        || continuity::revert(&state_dir, !no_restart),
+        |outcome| {
+            let mut lines = Vec::new();
+            if outcome.logon_task_removed {
+                lines.push(format!(
+                    "✓ 已移除用户登录桌面自愈守护计划任务：{}",
+                    continuity::LOGON_TASK_NAME
+                ));
+            }
+            if !outcome.restored.is_empty() {
+                lines.push(format!(
+                    "✓ 已还原局域网互联服务原始配置：{}",
+                    outcome.restored.join(", ")
+                ));
+            }
+            if !outcome.skipped_missing.is_empty() {
+                lines.push(format!(
+                    "  以下服务已不存在（跳过）：{}",
+                    outcome.skipped_missing.join(", ")
+                ));
+            }
+            if !outcome.skipped_modified.is_empty() {
+                lines.push(format!(
+                    "  ⚠ 以下服务已被用户或其它工具修改，已跳过覆盖并保留冲突记录：{}",
+                    outcome.skipped_modified.join(", ")
+                ));
+            }
+            if !outcome.restarted.is_empty() {
+                lines.push(format!(
+                    "✓ 已按序重启服务：{}",
+                    outcome.restarted.join(" → ")
+                ));
+            }
+            lines
+        },
+    )?;
+    log.push(RESTART_HINT.to_string());
+    Ok(log)
+}
+
+fn resolve_continuity_state_dir(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    let manager_root = install::find_install_root();
+    let continuity_root = install::find_pc_continuity_root();
+    resolve_continuity_state_dir_from_roots(
+        explicit,
+        manager_root.as_deref(),
+        continuity_root.as_deref(),
+    )
+}
+
+fn resolve_continuity_state_dir_from_roots(
+    explicit: Option<PathBuf>,
+    manager_root: Option<&Path>,
+    continuity_root: Option<&Path>,
+) -> Result<PathBuf> {
+    match explicit {
+        Some(dir) if dir.is_dir() => Ok(dir),
+        Some(dir) => bail!("指定的目录不存在：{}", dir.display()),
+        None => manager_root
+            .or(continuity_root)
+            .map(Path::to_path_buf)
+            .context("未找到小米电脑管家或小米互联安装目录（可用 --dir 手动指定状态目录）"),
+    }
 }
 
 // ===================== 设备伪装 =====================
@@ -883,6 +1012,39 @@ pub fn resolve_component_dir_or(explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(component)
 }
 
+/// 在给定版本目录（或直接传入的组件目录）下查找快捷键 Web 脚本 `dist/static/js/main.js`。
+///
+/// 兼容两种 6.x 目录结构：如 6.0.0.39 将 `dist` 直接放在版本根目录，而部分 6.0.x 版本放在 `MiSmartShare` 下。
+pub fn hotkey_file_for_version(version_dir: &Path) -> Option<PathBuf> {
+    let direct = version_dir.join(hotkey::TARGET_RELATIVE_PATH);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let component = install::component_dir(version_dir).join(hotkey::TARGET_RELATIVE_PATH);
+    if component.is_file() {
+        return Some(component);
+    }
+    None
+}
+
+/// 解析快捷键设置的 `main.js` 路径：显式 `--dir` 优先，否则自动探测。
+pub fn resolve_hotkey_file(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    let base = resolve_full_version_dir_or(explicit)?;
+    if let Some(found) = hotkey_file_for_version(&base) {
+        return Ok(found);
+    }
+    let direct = base.join(hotkey::TARGET_RELATIVE_PATH);
+    let component = install::component_dir(&base).join(hotkey::TARGET_RELATIVE_PATH);
+    if direct == component {
+        bail!("未找到快捷键设置脚本：{}", direct.display());
+    }
+    bail!(
+        "在 {} 与 {} 中均未找到快捷键设置脚本",
+        direct.display(),
+        component.display()
+    );
+}
+
 /// 解析超级小爱最新版本目录。
 pub fn resolve_xiaoai_version_dir_or(explicit: Option<PathBuf>) -> Result<PathBuf> {
     match explicit {
@@ -946,9 +1108,11 @@ fn close_apps_required(procs: &[&str], no_kill: bool, log: &mut Vec<String>) -> 
     Ok(())
 }
 
-/// 文件被进程占用时，Windows 常返回 access denied；此时关闭对应进程并重试一次。
+/// 文件被进程占用时，Windows 常返回 access denied / sharing violation；
+/// 当未禁用自动杀进程（`no_kill == false`）时，关闭对应进程并重试一次。
 fn retry_patch_after_access_denied<T, F>(
     procs: &[&str],
+    no_kill: bool,
     log: &mut Vec<String>,
     mut patch: F,
 ) -> Result<T>
@@ -957,7 +1121,7 @@ where
 {
     match patch() {
         Ok(v) => Ok(v),
-        Err(e) if is_access_denied(&e) => {
+        Err(e) if is_access_denied(&e) && !no_kill => {
             log.push(format!(
                 "遇到拒绝访问，正在关闭相关进程后重试一次：{}",
                 procs.join(", ")
@@ -974,6 +1138,10 @@ where
             }
             patch()
         }
+        Err(e) if is_access_denied(&e) => Err(e).context(format!(
+            "目标文件正被占用且已启用 --no-kill，未自动关闭进程（{}）；请手动退出相关程序后重试",
+            procs.join(", ")
+        )),
         Err(e) => Err(e),
     }
 }
@@ -981,7 +1149,8 @@ where
 fn is_access_denied(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
-            io.kind() == std::io::ErrorKind::PermissionDenied || io.raw_os_error() == Some(5)
+            io.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(io.raw_os_error(), Some(5) | Some(32) | Some(1175))
         })
     })
 }
@@ -1138,4 +1307,60 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn continuity_state_dir_accepts_manager_or_pc_continuity() {
+        let manager = Path::new(r"C:\Program Files\MI\XiaomiPCManager");
+        let continuity_root = Path::new(r"C:\Program Files\MI\HyperConnect");
+
+        assert_eq!(
+            resolve_continuity_state_dir_from_roots(None, Some(manager), Some(continuity_root))
+                .unwrap(),
+            manager
+        );
+        assert_eq!(
+            resolve_continuity_state_dir_from_roots(None, None, Some(continuity_root)).unwrap(),
+            continuity_root
+        );
+        assert!(resolve_continuity_state_dir_from_roots(None, None, None).is_err());
+    }
+
+    #[test]
+    fn hotkey_resolution_handles_version_root_and_mismartshare() {
+        let root_direct = fixture_root("hotkey_direct");
+        let v_direct = root_direct.join("6.0.0.39");
+        let direct_js = v_direct.join(hotkey::TARGET_RELATIVE_PATH);
+        fs::create_dir_all(direct_js.parent().unwrap()).unwrap();
+        fs::write(&direct_js, b"js").unwrap();
+        assert_eq!(hotkey_file_for_version(&v_direct), Some(direct_js));
+        fs::remove_dir_all(root_direct).unwrap();
+
+        let root_nested = fixture_root("hotkey_nested");
+        let v_nested = root_nested.join("6.0.2.19");
+        let nested_js = v_nested
+            .join(install::MISMART_SHARE_REL)
+            .join(hotkey::TARGET_RELATIVE_PATH);
+        fs::create_dir_all(nested_js.parent().unwrap()).unwrap();
+        fs::write(&nested_js, b"js").unwrap();
+        assert_eq!(hotkey_file_for_version(&v_nested), Some(nested_js));
+        fs::remove_dir_all(root_nested).unwrap();
+    }
+
+    #[test]
+    fn no_kill_skips_retry_on_access_denied() {
+        let mut log = Vec::new();
+        let mut attempts = 0usize;
+        let err = retry_patch_after_access_denied::<(), _>(
+            &["NonExistentProc"],
+            true,
+            &mut log,
+            || {
+                attempts += 1;
+                Err(anyhow::Error::new(std::io::Error::from_raw_os_error(5)))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 1, "--no-kill 时不应重试杀进程");
+        assert!(format!("{err:#}").contains("--no-kill"));
+        assert!(log.is_empty());
+    }
 }

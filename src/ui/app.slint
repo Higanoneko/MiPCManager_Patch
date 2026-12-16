@@ -24,6 +24,7 @@ export component AppWindow inherits Window {
     in-out property <string> status-text;
     in-out property <string> log-text;
     in-out property <bool> full-features: false;
+    in-out property <bool> continuity-available: false;
     in-out property <bool> xiaoai-available: false;
     in-out property <string> last-error;
     in-out property <length> log-viewport-y: 0px;
@@ -57,6 +58,8 @@ export component AppWindow inherits Window {
     callback apply-audio-wifi();
     callback apply-audio-lan();
     callback revert-audio();
+    callback apply-continuity();
+    callback revert-continuity();
     callback apply-xiaoai();
     callback revert-xiaoai();
     callback download-and-install(string);
@@ -361,6 +364,36 @@ export component AppWindow inherits Window {
                                         text: root.tr("btn.revert");
                                         enabled: root.full-features;
                                         clicked => { root.revert-audio(); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: root.tr("patch.continuity");
+                                    vertical-alignment: center;
+                                    min-width: 90px;
+                                    font-size: 16px;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        primary: true;
+                                        text: root.tr("btn.apply");
+                                        enabled: root.continuity-available;
+                                        clicked => { root.apply-continuity(); }
+                                    }
+
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        text: root.tr("btn.revert");
+                                        enabled: root.continuity-available;
+                                        clicked => { root.revert-continuity(); }
                                     }
                                 }
                             }

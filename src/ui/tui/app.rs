@@ -70,6 +70,7 @@ enum PatchRow {
     Camera,
     Hotkey,
     Audio,
+    Continuity,
     Device,
     Xiaoai,
 }
@@ -82,6 +83,7 @@ impl PatchRow {
             PatchRow::Camera,
             PatchRow::Hotkey,
             PatchRow::Audio,
+            PatchRow::Continuity,
             PatchRow::Device,
             PatchRow::Xiaoai,
         ];
@@ -97,6 +99,7 @@ impl PatchRow {
             PatchRow::Camera => i18n::tr("patch.camera.detail", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.detail", lang),
             PatchRow::Audio => i18n::tr("patch.audio.detail", lang),
+            PatchRow::Continuity => i18n::tr("patch.continuity.detail", lang),
             PatchRow::Device => i18n::tr("patch.device.detail", lang),
             PatchRow::Xiaoai => i18n::tr("patch.xiaoai.detail", lang),
         }
@@ -108,6 +111,7 @@ impl PatchRow {
             PatchRow::Camera => i18n::tr("patch.camera.desc", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.desc", lang),
             PatchRow::Audio => i18n::tr("patch.audio.desc", lang),
+            PatchRow::Continuity => i18n::tr("patch.continuity.desc", lang),
             PatchRow::Device => i18n::tr("patch.device.desc", lang),
             PatchRow::Xiaoai => i18n::tr("patch.xiaoai.desc", lang),
         }
@@ -176,6 +180,18 @@ impl PatchRow {
             (PatchRow::Audio, 2) => {
                 let label = i18n::tr("tui.op.audio.revert", lang).to_string();
                 spawn_op(tx.clone(), label, lang, || ops::revert_audio(None, false));
+            }
+            (PatchRow::Continuity, 0) => {
+                let label = i18n::tr("tui.op.continuity.apply", lang).to_string();
+                spawn_op(tx.clone(), label, lang, || {
+                    ops::apply_continuity(None, false)
+                });
+            }
+            (PatchRow::Continuity, 1) => {
+                let label = i18n::tr("tui.op.continuity.revert", lang).to_string();
+                spawn_op(tx.clone(), label, lang, || {
+                    ops::revert_continuity(None, false)
+                });
             }
             (PatchRow::Device, 0) => {
                 let model = app.current_device_model().to_string();

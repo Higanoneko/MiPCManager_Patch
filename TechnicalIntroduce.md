@@ -17,14 +17,12 @@
 
 工具自动探测 `XiaomiPCManager`、小米互联 / 互联互通（`PcContinuity` / `HyperConnect`）与超级小爱（`XiaoaiAgent`）的最新安装版本：
 
-- **XiaomiPCManager**（完整版）：位于 `C:\Program Files\MI\XiaomiPCManager`，支持所有补丁功能。工具启动时自动关闭其相关进程。工具截取版本目录名（如 `6.0.2.19`）并按数值判断版本：**≥ 6.0** 时各功能组件位于 `<版本目录>\MiSmartShare`，旧版组件直接在版本目录下；`msimg32.dll` 始终与 `XiaomiPCManager.exe` 同在版本目录。6.0 及以上版本不再需要摄像头弹窗补丁。
+- **XiaomiPCManager**（完整版）：位于 `C:\Program Files\MI\XiaomiPCManager`，支持所有补丁功能。查看状态（`status` / `--help` / 打开 GUI）不关闭任何运行进程，仅在具体补丁写入时按功能关闭所需进程。工具截取版本目录名（如 `6.0.2.19`）并按数值判断版本：**≥ 6.0** 时各功能组件位于 `<版本目录>\MiSmartShare`（设置页脚本同时兼容版本根目录 `dist\static\js\main.js`），旧版组件直接在版本目录下；`msimg32.dll` 始终与 `XiaomiPCManager.exe` 同在版本目录。6.0 及以上版本不再需要摄像头弹窗补丁。
 - **PcContinuity**（小米互联）：位于 `C:\Program Files\MI\PcContinuity`，目前**仅支持地区伪装**。
 - **HyperConnect**（小米互联互通 2.0）：位于 `C:\Program Files\MI\HyperConnect`，原生互联 DLL 在版本目录下的 `resources\native-interconnect\win32` 子目录（`micont_rtm.dll`、`micont_service.exe` 等），同样**仅支持地区伪装**。
 - **XiaoaiAgent**（超级小爱）：位于 `C:\Program Files\MI\XiaoaiAgent`，工具从其子目录中选择版本号最高的目录，不对具体版本设置适配限制。
 
-小米互联 / 互联互通两个产品均不做启动时全量进程关闭（仅按功能关闭对应进程）。
-
-各补丁动作执行前按功能关闭对应进程作为兜底：
+所有产品均不做启动时全量进程关闭，仅在执行文件级修改且未指定 `--no-kill` 时按功能关闭对应进程：
 
 | 补丁 | 关闭进程 |
 |---|---|
@@ -93,7 +91,7 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 
 ## 补丁三：鼠标快捷键（含两个侧键）
 
-**目标**：`dist/static/js/main.js`（小米电脑管家设置页的压缩 Web 资源）
+**目标**：`dist/static/js/main.js`（小米电脑管家设置页的压缩 Web 资源；6.x 兼容 `<版本目录>\dist\static\js\main.js`（如 6.0.0.39）与 `<版本目录>\MiSmartShare\dist\static\js\main.js` 两种布局）
 
 快捷键配置链路由三层组成：设置页通过 `hot_key` 字段提交由 `+` 分隔的按键名；`XiaomiPcManager.dll` 中的 `JsSetShareDesktopHandler` / `JsSetSearchFileHandler` 将其拆成最多三个字符串并交给 `MiSmartShareClrWrapper`；`MiScreenShare.exe` 中可见配置路径 `Software\Timi Personal Computing\MiScreenShare\ShortCutKey` 以及 `go_back`、`go_home`、`switch_task`、`open_clipboard`、`open_ai_search` 等动作名。实际快捷键值并非安装目录中的 INI 配置。
 
@@ -108,7 +106,7 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 | 侧键 1（后退） | `XMouseButtonDown` |
 | 侧键 2（前进） | `XMouseButtonDown2` |
 
-补丁还解除“打开搜索”对中键和右键的界面禁用。左键用于聚焦输入框且底层没有对应快捷键配置值，因此不纳入补丁。实现使用两组唯一文本特征，不依赖固定文件偏移；版本结构不匹配时会拒绝写入。原始 `main.js` 自动保存为 `.orig.bak`，重复应用幂等，还原时直接恢复备份。
+补丁还解除“打开搜索”对中键和右键的界面禁用。左键用于聚焦输入框且底层没有对应快捷键配置值，因此不纳入补丁。实现兼容 5.8 与 6.0.0.39 多变体唯一文本特征锚点，不依赖固定文件偏移；版本结构不匹配时会拒绝写入。原始 `main.js` 自动保存为 `.orig.bak`，重复应用幂等；还原时按特征精确原地回退以保留 `main.js` 上可能存在的其他独立修改，当检测到快捷键已处于 `Original` 状态时拒绝直接用 `.orig.bak` 整文件覆盖。
 
 代码：[`src/patches/hotkey/mod.rs`](src/patches/hotkey/mod.rs)
 
@@ -137,18 +135,44 @@ if (exception_id == CameraExceptionId.kLOCAL_CAMERA_DISABLED)
 
 仅替换上述三处会让广播身份使用有线 MAC，但实际 WFD 音频会话由 `MiPlayCastService.exe` 子进程建立。抓取日志可见故障场景已完成发现、认证与 `SETUP`，PC 发出 `PLAY` 后手机立刻发送 `wfd_trigger_method: TEARDOWN`，且没有 RTP 音频包。根因是有线与 Wi-Fi 同时在线且同一 IPv4 子网时，Windows 因有线跃点更低，令该会话从有线接口出站，手机发现身份与媒体接口不一致而拒绝播放。
 
-因此 `audio apply --mode lan` 默认会新增一条由工具记录和管理的 **持久 Wi-Fi 本地子网路由**（路由跃点为 1）。它只匹配 Wi-Fi 的本地 IPv4 前缀；互联网默认路由继续按用户原有的有线跃点选择。切回 `--mode wifi` 或执行 `audio revert` 会只删除本工具创建的该条路由。必要时可用 `--no-wifi-local-route` 关闭此行为。
+因此 `audio apply --mode wifi` 默认会新增一条由工具记录和管理的 **持久 Wi-Fi 本地子网路由**（路由跃点为 1）。它只匹配 Wi-Fi 的本地 IPv4 前缀；互联网默认路由继续按用户原有的有线跃点选择。切回 `--mode lan` 或执行 `audio revert` 会只删除本工具创建的该条路由。必要时可用 `--no-wifi-local-route` 关闭此行为。
 
-定位采用指令块特征（含其后的 `jne`，保证唯一）而非硬编码偏移，已在版本升级（5.8.0.14 -> 5.8.0.74）后验证仍精确命中。等长字节替换、幂等、可还原；WiFi 态输出与出厂逐字节一致。
+定位采用指令块特征（含其后的 `jne`，保证唯一）而非硬编码偏移，已在版本升级（5.8.0.14 -> 5.8.0.74）后验证仍精确命中。等长字节替换、幂等、可还原；WiFi 态输出与出厂逐字节一致。音频还原会校验 `MiPCAudio.exe` 与 `idmruntime.dll` 双文件状态，缺失已修改文件时明确报错而不静默跳过或复活已删除二进制，所有写回均通过原子替换完成。
 
 **命令行选项**：
 - `--mode wifi|lan`：选择网络介质
-- `--no-wifi-local-route`：有线广播时不添加 Wi-Fi 本地子网优先路由
+- `--no-wifi-local-route`：无线广播时不添加 Wi-Fi 本地子网优先路由
 - `--no-kill`：不自动关闭相关进程
 
 代码：[`src/patches/audio/mod.rs`](src/patches/audio/mod.rs)
 
-## 补丁五：设备伪装（DeviceSpoof）
+## 补丁五：局域网互联修复（Continuity 服务启动顺序与登录自愈守护）
+
+**目标**：Windows 系统服务 `micont_service`（XiaoMi Continuity Service）及关联协同服务 `dist_service`、`DistributedService`、`handoff_service`（完整版安装还会关联 `MiService`），以及登录触发自愈守护计划任务 `\MiPCM_ContinuityLogonGuard`。
+
+**背景与根因（经实机日志确认）**：在部分 Windows 设备上，电脑与手机处于同一局域网 Wi-Fi 且登录同一小米账号、防火墙放行、mDNS/BLE 广播均能正常接收的情况下，小米电脑管家仍无法识别或连接局域网手机，且单纯重启 `XiaomiPCManager.exe` 无效。
+
+对比正常与异常日志（`C:\ProgramData\MI\Lyra\Log\micont_service_micont_*.log` 与 `C:\ProgramData\MI\MiService\miservice.log`）发现两类触发机制：
+
+1. **开机服务竞态**：`micont_service` 与 `MiService` 默认均为普通 `AUTO_START` 且无服务依赖。开机阶段 `micont_service` 的账号模块常在 `MiService` 完成子服务与 SSO 管道初始化前提前发起登录态查询，请求被丢弃后在 5 秒超时（`MiAccountImpl::RefreshAccountRegion: get account region timeout`）且不再重试。
+2. **锁屏阶段提前启动卡死**：Windows 延迟启动仅在开机约 2 分钟后触发，不会等待用户真正登录桌面。若开机后在锁屏界面停留超过约 2 分钟，`micont_service` 仍会在无交互式用户会话时启动并记录 `UserInfo::GetRegionCode: can not get user token`、`RefreshAccountRegion timeout` 与 `SetAdvertisingConfig: set account_id=0000`。用户稍后登录桌面时，`dmsdk` 虽会同步云端设备列表，但 `lyra-identity-account` 不会补发 `MiAccountBase::OnAccountLogin`。
+
+最终底层 Lyra 引擎停留在未登录状态（`this_account_id=[0000]`、`device_list=0`、`worker_start=0`），将局域网内已收到的同账号手机广播全部过滤（`ParseValidCred: Account cred maybe timeout or mismatch`、`trusted_types=0`）；重启桌面端应用不会重启 Windows 系统服务 `micont_service`。
+
+**方案**：
+
+1. **第一层（启动顺序与依赖）**：将 `micont_service` 设为 `AUTO_START (DELAYED)`；若本机存在且**未禁用** `MiService`，同时添加对 `MiService` 的显式依赖（保留原有其它依赖项）。将本机已安装且未禁用的关联协同服务（`dist_service`、`DistributedService`、`handoff_service`）一并设为 `AUTO_START (DELAYED)` 并添加对 `micont_service` 的依赖，确保启动顺序为 `MiService -> micont_service -> 关联服务`（不强行恢复或依赖已被禁用的服务）。
+2. **第二层（用户登录桌面自愈守护任务）**：注册 Windows 计划任务 `\MiPCM_ContinuityLogonGuard`（`LogonTrigger` 延迟 `PT15S`，以 `S-1-5-18` `NT AUTHORITY\SYSTEM` 最高权限运行，支持电池供电执行；脚本通过内嵌 UTF-16LE `-EncodedCommand` 传入，不向磁盘释放外部 `.ps1` 文件，并通过全局互斥锁 `Global\MiPCM_ContinuityLogonGuard` 防止并发重入）。登录桌面 15 秒后严格按当前运行进程 PID 只读扫描 `micont_service` 日志（不回退到旧进程历史日志）：仅当服务未就绪或确认当前进程账号停留在 `0000` / 超时未登录状态、且 2 秒后复核仍未恢复登录时，才按依赖顺序重启 `micont_service` 与关联服务；正常登录场景零副作用直接退出。
+3. **修改归属追踪与精确还原**：每次修改同时记录修改前原始配置与本工具写入的目标配置至 `.mipcm_continuity_services`（`version=2`，兼容读取旧版 `version=1`），重复应用幂等并增量追加新启用的关联服务；`revert` 卸载守护任务并仅还原仍归属于本工具配置的服务（若已被外部修改则跳过覆盖并保留冲突记录），且绝不启动原本为 `disabled` 的 `micont_service`。
+4. **即时生效与只读诊断**：默认按依赖顺序重启上述服务，使当前会话无需重启电脑即可恢复设备发现；`status` 同时检测任务状态与当前 `micont_service` 日志，命中超时或 `0000` 卡死特征时给出提示。
+
+**命令行选项**：
+- `--dir`：指定状态文件保存目录（默认自动探测安装根目录）
+- `--no-restart`：仅修改或还原服务启动配置，不自动重启服务
+
+代码：[`src/patches/continuity/mod.rs`](src/patches/continuity/mod.rs)
+
+## 补丁六：设备伪装（DeviceSpoof）
 
 **目标**：在 `XiaomiPcManager.exe` 同目录释放代理 `msimg32.dll` + 写入注册表机型。
 
@@ -232,13 +256,14 @@ device_list:
 | 摄像头弹窗 | 为 `PcControlCenter.dll` 追加 `.mipatch` 节并改写目标方法 RVA | 从 `.orig.bak` 恢复原 DLL |
 | 鼠标快捷键 | 修改 `dist/static/js/main.js`，捕获两个侧键并解除搜索项的中键/右键禁用 | 从 `main.js.orig.bak` 恢复原文件 |
 | 音频流转 | 等长修改 `MiPCAudio.exe` 与 `idmruntime.dll` 的三处网卡类型判断 | 从 `.orig.bak` 恢复原文件 |
-| 有线音频路由 | 在有线模式下按需创建 metric=1 的持久 Wi-Fi 本地子网路由，并在版本目录记录 `.mipcm_audio_wifi_route` | 只删除本工具有状态记录的路由和状态文件 |
+| 无线音频路由 | 在无线模式下按需创建 metric=1 的持久 Wi-Fi 本地子网路由，并在版本目录记录 `.mipcm_audio_wifi_route` | 切回 `--mode lan` 或还原补丁时只删除本工具有状态记录的路由和状态文件 |
+| 局域网互联修复 | 通过 `sc.exe` 将 `micont_service` 及未禁用的关联协同服务改为延迟启动并补齐依赖链，注册登录触发守护计划任务 `\MiPCM_ContinuityLogonGuard`，在安装根目录记录 `.mipcm_continuity_services`，并按序重启服务 | 卸载 `\MiPCM_ContinuityLogonGuard` 计划任务，按状态文件精确还原各服务原始启动类型与依赖，并移除状态文件 |
 | 设备伪装 | 向小米电脑管家版本目录部署 `msimg32.dll`，并写入 `HKCU\Software\SmartSharePatch\SpoofDevice` | 恢复或删除代理 DLL，并删除注册表值 |
 | 超级小爱 | 安装时临时部署、随后恢复安装包目录中的 `userenv.dll`；安装后向实际版本目录部署该 DLL | 根据 `.orig.bak` 恢复原文件，或删除本工具部署的 DLL |
 | 安装包下载 | 把用户指定 URL 下载到 Patcher 目录的 `.download.tmp`，成功后再重命名为 `.exe`；不会覆盖已有目标 | 用户可自行删除已下载安装包 |
-| 产品卸载 | 经用户确认后运行产品自带卸载程序；相关入口还可删除已知服务、残留目录或 MiDrop Ext MSIX，并在需要时重启资源管理器 | 属于不可逆操作，执行前由界面要求确认 |
+| 产品卸载 | 经用户确认后运行产品自带卸载程序并严格校验证实其已完成；确认主程序卸载后才卸载守护任务、删除服务并按产品归属子目录清理残留（`C:\ProgramData\MI` 仅在空时移除父目录），不会在取消卸载时误删文件 | 属于不可逆操作，执行前由界面要求确认 |
 
-除产品卸载外，补丁操作均以幂等和可还原为目标。对目标文件的持久写入使用同目录临时文件替换；若已有备份，程序保留首次备份，不覆盖原始副本。
+除产品卸载外，补丁操作均以幂等和可还原为目标。对目标文件的持久写入先落盘同目录唯一临时文件并 `sync_all`，再调用 Win32 `ReplaceFileW` / `MoveFileExW` 原子替换（失败时完整保留原文件）；若已有备份，程序保留首次备份，不覆盖原始副本。
 
 ## GUI 实现
 
@@ -264,6 +289,7 @@ src/
 │   ├── camera/                  # 摄像头弹窗抑制与 .NET 方法体处理
 │   ├── hotkey/mod.rs            # 鼠标中键、右键与侧键快捷键
 │   ├── audio/mod.rs             # 音频流转与 Wi-Fi 本地路由
+│   ├── continuity/mod.rs        # 局域网互联修复（micont_service 延迟启动与依赖）
 │   ├── device/                  # 设备伪装及内嵌 msimg32.dll
 │   └── ai/                      # 超级小爱及内嵌 userenv.dll
 ├── install/
