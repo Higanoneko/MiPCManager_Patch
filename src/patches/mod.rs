@@ -1,14 +1,12 @@
-//! 补丁模块集合。
+//! 按功能组织补丁，通用文件和字节处理由 [`crate::install`] 与 [`crate::infra`] 提供。
 //!
-//! 将各项补丁模块统一收纳至此：
-//! - [`ai`]：超级小爱安装 / 运行代理（userenv.dll）
-//! - [`locale`]：地区伪装（micont_rtm.dll 字节补丁 + 注册表）
-//! - [`camera`]：摄像头弹窗抑制（PcControlCenter.dll .NET 方法体注入）
-//! - [`hotkey`]：快捷键设置页鼠标按键支持（dist/static/js/main.js）
-//! - [`audio`]：音频流转广播模式（IfType 补丁 + Wi-Fi 本地子网路由）
-//! - [`device`]：设备伪装（代理 DLL 释放 + 注册表机型）
-//!
-//! 内部实现已切换至 [`crate::infra`] 公共工具。
+//! - [`control_center`] 解锁管家 6.0 的控制中心功能，保留真实机型。
+//! - [`locale`] 处理管家 6.0、旧版管家和独立互联的地区设置。
+//! - [`device`] 处理旧版设备伪装和遗留代理还原。
+//! - [`camera`] 处理旧版管家的摄像头误报。
+//! - [`hotkey`] 支持在快捷键设置页使用鼠标按键。
+//! - [`audio`] 管理音频流转广播模式与 Wi-Fi 本地子网路由。
+//! - [`ai`] 维护超级小爱的安装与运行组件。
 
 pub mod ai;
 pub mod audio;

@@ -1,8 +1,8 @@
-//! 机型代号表（数据驱动）。
+//! 旧版电脑管家的机型代号表。
 //!
-//! [`DEVICE_LIST_YAML`] 是机型数据的唯一来源：新增机型只需在 `device_list`
-//! 下追加一行 `  CODE: '机型名'`；CLI 默认值、GUI / TUI 预置列表会自动同步。
-//! 第一项为默认机型。文件经 `include_str!` 编译期内嵌，无需随程序分发。
+//! 在 `devicelist.yaml` 的 `device_list` 下追加 `  CODE: '机型名'`，即可更新
+//! 命令行、图形界面和终端菜单使用的 [`devices`] 列表。首项为默认机型。
+//! 程序在编译时嵌入该文件。管家 6.0 的控制中心功能解锁不依赖此表。
 
 use anyhow::{Result, bail};
 use std::sync::OnceLock;

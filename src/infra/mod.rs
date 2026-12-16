@@ -1,9 +1,7 @@
-//! 通用基础设施模块（infra）。
+//! 通用文件格式和 Windows 基础设施。
 //!
-//! 集中提供项目中被多处重复使用的基础能力：
-//! - [`pe`]：PE32+ 文件解析与变换
-//! - [`bytes`]：字节序列搜索与单字节定位
-//! - [`registry`]：Windows 注册表读写（`#[cfg(windows)]`）
+//! [`pe`] 和 [`dotnet`] 解析 PE 映像与托管元数据，[`bytes`] 负责字节定位。
+//! Windows 支持包括 [`registry`]、[`powershell`] 及内部的服务状态管理。
 
 pub mod bytes;
 pub mod dotnet;

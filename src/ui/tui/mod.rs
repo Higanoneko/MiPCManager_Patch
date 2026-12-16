@@ -1,8 +1,6 @@
-//! ratatui TUI 前端：终端可视化界面。
+//! 命令行程序无参数启动时进入的终端菜单。
 //!
-//! 无参数启动时自动进入 crossterm raw mode + alternate screen。
-//! 补丁操作通过 `std::thread::spawn` 异步执行，不阻塞界面响应。
-//! Tokyo Night Dark 配色，Tab 式面板切换，丰富的视觉反馈。
+//! 后台线程执行耗时操作。终端读写出错时先恢复屏幕和键盘模式，再等待任务结束。
 
 mod app;
 mod theme;
