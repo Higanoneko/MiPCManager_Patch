@@ -1,8 +1,8 @@
 [package]
 name = "mipcmanager_patch"
-version = "2.0.9"
+version = "3.0.0"
 edition = "2024"
-description = "小米电脑管家 (MiPCManager) 功能增强补丁工具：原生 DLL 字符串补丁 + .NET 方法体重定位补丁"
+description = "小米电脑管家、小米互联与超级小爱功能增强工具，支持 6.0 控制中心与互联地区适配"
 
 [lib]
 name = "mipcmanager_patch"
@@ -21,7 +21,7 @@ required-features = ["gui"]
 [features]
 default = ["cli", "gui"]
 cli = ["dep:ratatui", "dep:crossterm"]
-gui = ["dep:slint", "dep:rfd"]
+gui = ["dep:slint", "dep:slint-build", "dep:rfd"]
 
 [dependencies]
 anyhow = "1"
@@ -62,7 +62,7 @@ png = "0.18"
 
 [build-dependencies]
 embed-resource = "3.0.12"
-slint-build = "1.18"
+slint-build = { version = "1.18", optional = true }
 
 [profile.release]
 strip = true

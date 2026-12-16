@@ -6,9 +6,12 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/mipcm_gui_test.rc");
     println!("cargo:rerun-if-changed=resources/mipcm_gui_test.exe.manifest");
     println!("cargo:rerun-if-changed=assets/MiPCManager.ico");
-    println!("cargo:rerun-if-changed=src/ui/app.slint");
-
-    slint_build::compile("src/ui/app.slint").unwrap();
+    #[cfg(feature = "gui")]
+    {
+        println!("cargo:rerun-if-env-changed=MIPCM_SKIP_GUI_MANIFEST");
+        println!("cargo:rerun-if-changed=src/ui/app.slint");
+        slint_build::compile("src/ui/app.slint").unwrap();
+    }
 
     // Cargo also builds the binaries as test harnesses during `cargo test`; embedding a
     // requireAdministrator manifest there would make ordinary test runs require UAC.
@@ -17,6 +20,7 @@ fn main() {
     }
 
     // CLI：仅 requireAdministrator。
+    #[cfg(feature = "cli")]
     embed_resource::compile_for(
         "resources/mipcm_patch.rc",
         ["MiPCM_CLI"],
@@ -27,6 +31,7 @@ fn main() {
 
     // GUI：requireAdministrator + Common Controls v6（现代主题）。
     // 设置 MIPCM_SKIP_GUI_MANIFEST=1 可跳过（便于本机无 UAC 冒烟测试）。
+    #[cfg(feature = "gui")]
     if std::env::var_os("MIPCM_SKIP_GUI_MANIFEST").is_none() {
         embed_resource::compile_for(
             "resources/mipcm_gui.rc",
