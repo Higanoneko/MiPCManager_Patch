@@ -247,35 +247,38 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         }
     });
 
+    let pending = Rc::new(std::cell::Cell::new(None));
     app.on_request_uninstall({
         let app_weak = app_weak.clone();
+        let pending = Rc::clone(&pending);
         move || {
             let app = app_weak.unwrap();
-            if app.get_busy() {
+            if app.get_busy() || app.get_show_confirm() {
                 return;
             }
-            match ops::uninstall_product_description() {
-                Ok(d) => {
-                    app.set_confirm_desc(d.into());
+            match ops::prepare_uninstall_product() {
+                Ok(plan) => {
+                    app.set_confirm_desc(plan.description().into());
+                    pending.set(Some(plan));
                     app.set_show_confirm(true);
                 }
-                Err(e) => {
-                    append_log(&app, i18n::tr("gui.op.uninstall.product", lang), Err(e));
-                }
+                Err(e) => append_log(&app, i18n::tr("gui.op.uninstall.product", lang), Err(e)),
             }
         }
     });
 
     app.on_confirm_uninstall({
         let app_weak = app_weak.clone();
+        let pending = Rc::clone(&pending);
         move || {
             let app = app_weak.unwrap();
+            let Some(plan) = pending.take() else { return };
             app.set_show_confirm(false);
             app.set_confirm_desc("".into());
             run_patch(
                 &app,
                 i18n::tr("gui.op.uninstall.product", lang),
-                ops::uninstall_product,
+                move || ops::uninstall_product(plan),
             );
         }
     });
@@ -284,6 +287,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         let app_weak = app_weak.clone();
         move || {
             let app = app_weak.unwrap();
+            pending.set(None);
             app.set_show_confirm(false);
             app.set_confirm_desc("".into());
         }

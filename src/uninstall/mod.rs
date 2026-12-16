@@ -332,6 +332,10 @@ impl UninstallPlan {
             ),
             (None, None) => bail!("未检测到已安装的小米电脑管家或小米互联"),
         };
+        let exe = version.join("uninstall.exe");
+        if !exe.is_file() {
+            bail!("未找到卸载程序：{}", exe.display());
+        }
         Ok(Self { product, version })
     }
 
@@ -348,8 +352,17 @@ impl UninstallPlan {
         )
     }
 
+    fn revalidate(self, current: Result<Self>) -> Result<Self> {
+        let current = current.context("无法核对卸载目标，请刷新后重新确认")?;
+        if current != self {
+            bail!("产品或版本目录已变化，未执行卸载。请刷新后重新确认。");
+        }
+        Ok(self)
+    }
+
     pub(crate) fn execute(self) -> Result<Vec<String>> {
-        self.execute_with(
+        // 重新探测只用于判断用户看到的计划是否仍然有效，不能替换目标。
+        self.revalidate(Self::detect())?.execute_with(
             Path::new(AI_SERVICE_ROOT),
             Path::new(MI_SERVICE_ROOT),
             &WindowsUninstallHost,

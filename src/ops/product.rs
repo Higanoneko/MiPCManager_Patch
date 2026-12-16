@@ -67,14 +67,16 @@ pub fn uninstall_msix(no_kill: bool) -> Result<Vec<String>> {
     Ok(log)
 }
 
-/// 获取产品卸载描述（用于前端确认提示）。
-pub fn uninstall_product_description() -> Result<String> {
-    Ok(uninstall::UninstallPlan::detect()?.description())
+pub use uninstall::UninstallPlan;
+
+/// 显示计划中的产品和版本目录，等待用户确认。
+pub fn prepare_uninstall_product() -> Result<UninstallPlan> {
+    UninstallPlan::detect()
 }
 
-/// 完整卸载产品前须获取用户确认。
-pub fn uninstall_product() -> Result<Vec<String>> {
-    uninstall::UninstallPlan::detect()?.execute()
+/// 只接受已经展示的计划，执行时再次检查目标是否发生变化。
+pub fn uninstall_product(plan: UninstallPlan) -> Result<Vec<String>> {
+    plan.execute()
 }
 
 // ===================== 安装 =====================

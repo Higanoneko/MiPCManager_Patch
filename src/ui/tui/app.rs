@@ -256,7 +256,7 @@ pub struct App {
     custom_device_model: Option<String>,
 
     input_mode: Option<InputMode>,
-    confirm_mode: Option<String>,
+    confirm_mode: Option<ops::UninstallPlan>,
 
     load_status: fn() -> ops::InstallationStatus,
     status_lines: Vec<String>,
@@ -401,9 +401,9 @@ impl App {
     fn handle_confirm_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
-                if self.confirm_mode.take().is_some() {
+                if let Some(plan) = self.confirm_mode.take() {
                     let label = i18n::tr("tui.op.uninstall.product", self.lang).to_owned();
-                    self.start_operation(label, ops::uninstall_product);
+                    self.start_operation(label, move || ops::uninstall_product(plan));
                 }
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -475,9 +475,9 @@ impl App {
                     let label = i18n::tr("tui.op.uninstall.msix", self.lang).to_string();
                     self.start_operation(label, || ops::uninstall_msix(false));
                 }
-                UninstallRow::Product => match ops::uninstall_product_description() {
-                    Ok(desc) => {
-                        self.confirm_mode = Some(desc);
+                UninstallRow::Product => match ops::prepare_uninstall_product() {
+                    Ok(plan) => {
+                        self.confirm_mode = Some(plan);
                     }
                     Err(e) => {
                         self.log.push(
@@ -651,7 +651,7 @@ impl App {
                 f,
                 area,
                 i18n::tr("tui.overlay.confirm", self.lang),
-                confirm,
+                &confirm.description(),
                 i18n::tr("tui.overlay.confirm.yn", self.lang),
             );
         }

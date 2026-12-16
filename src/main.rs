@@ -372,15 +372,15 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
                 Ok(())
             }
             UninstallAction::Product => {
-                let desc = ops::uninstall_product_description()?;
-                println!("{desc}");
+                let plan = ops::prepare_uninstall_product()?;
+                println!("{}", plan.description());
                 println!();
                 let input = prompt(i18n::tr("cli.confirm.uninstall", lang))?;
                 if input.to_lowercase() != "y" {
                     println!("{}", i18n::tr("cli.cancelled.uninstall", lang));
                     return Ok(());
                 }
-                print_log(ops::uninstall_product()?);
+                print_log(ops::uninstall_product(plan)?);
                 Ok(())
             }
         },

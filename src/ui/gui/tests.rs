@@ -116,6 +116,12 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.hide().unwrap();
     }
 
+    // 取消或重复发出确认信号时，未持有计划的回调不能启动工作线程。
+    app.invoke_cancel_uninstall();
+    app.invoke_confirm_uninstall();
+    assert!(!app.get_busy());
+    assert!(app.get_log_text().is_empty());
+
     let calls = Arc::new(AtomicUsize::new(0));
     let ui_thread = std::thread::current().id();
     for _ in 0..2 {

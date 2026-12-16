@@ -308,3 +308,37 @@ fn continuity_cleanup_keeps_manager_services_and_files() {
         assert!(host.program_data_mi.join(name).is_dir());
     }
 }
+
+#[test]
+fn confirmation_expires_if_the_product_folder_or_version_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = temp.path().join("manager");
+    let other = temp.path().join("other");
+    let add_version = |root: &Path, number: &str| {
+        let version = root.join(number);
+        fs::create_dir_all(&version).unwrap();
+        fs::write(version.join("uninstall.exe"), b"fixture").unwrap();
+    };
+    for dir in [&manager, &other] {
+        add_version(dir, "6.0.0.39");
+    }
+    let prepare = || UninstallPlan::from_roots(Some(&manager), None);
+    assert!(prepare().unwrap().revalidate(prepare()).is_ok());
+    for other_target in [
+        UninstallPlan::from_roots(None, Some(&manager)),
+        UninstallPlan::from_roots(Some(&other), None),
+        UninstallPlan::from_roots(None, None),
+        UninstallPlan::from_roots(Some(&manager), Some(&other)),
+    ] {
+        let error = prepare().unwrap().revalidate(other_target).unwrap_err();
+        assert!(error.to_string().contains("重新确认"));
+    }
+
+    let confirmed = prepare().unwrap();
+    assert!(confirmed.description().contains("6.0.0.39"));
+    add_version(&manager, "6.0.2.47");
+    let error = confirmed.revalidate(prepare()).unwrap_err();
+    assert!(error.to_string().contains("重新确认"));
+    fs::remove_file(manager.join("6.0.2.47/uninstall.exe")).unwrap();
+    assert!(prepare().unwrap_err().to_string().contains("uninstall.exe"));
+}
