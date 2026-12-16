@@ -1,4 +1,5 @@
-use crate::{infra, install};
+use crate::infra::registry;
+use crate::install;
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -25,6 +26,16 @@ pub fn apply(version_dir: &Path, model: &str) -> Result<()> {
     Ok(())
 }
 
+/// 读取当前伪装机型注册表值。
+pub fn current_spoof_model() -> Option<String> {
+    read_registry()
+}
+
+/// 读取当前伪装机型注册表值（区分不存在与读取失败）。
+pub fn try_current_spoof_model() -> Result<Option<String>> {
+    registry::try_get_hkcu_string(REG_SUBKEY, REG_VALUE)
+}
+
 /// 仅写入伪装机型注册表（安装包启动前用于绕过「暂不支持本设备」）。
 pub fn ensure_spoof_model(model: &str) -> Result<()> {
     if model.trim().is_empty() {
@@ -33,19 +44,24 @@ pub fn ensure_spoof_model(model: &str) -> Result<()> {
     set_registry(model.trim())
 }
 
+/// 恢复伪装机型注册表到指定历史状态（`Some(model)` 写回，`None` 删除）。
+pub fn restore_spoof_model(previous: Option<&str>) -> Result<()> {
+    match previous {
+        Some(model) => set_registry(model),
+        None => remove_registry(),
+    }
+}
+
 /// 将内嵌代理 DLL 释放到指定目录，必要时备份已有文件。
 pub fn deploy_proxy(target_dir: &Path) -> Result<std::path::PathBuf> {
     let target = target_dir.join(PROXY_DLL_NAME);
 
     // 若目标已存在且并非我们的 DLL，则先备份（避免覆盖系统/他人文件）。
-    if target.exists() {
-        let cur = std::fs::read(&target).unwrap_or_default();
-        if cur != EMBEDDED_MSIMG32 {
-            let bak = install::backup_path(&target);
-            if !bak.exists() {
-                std::fs::copy(&target, &bak)?;
-            }
+    if target.try_exists()? {
+        if std::fs::read(&target)? == EMBEDDED_MSIMG32 {
+            return Ok(target);
         }
+        install::ensure_backup(&target)?;
     }
     install::write_file_atomic(&target, EMBEDDED_MSIMG32)?;
     Ok(target)
@@ -82,13 +98,13 @@ pub fn proxy_is_current(dir: &Path) -> bool {
 }
 
 fn set_registry(model: &str) -> Result<()> {
-    infra::registry::set_hkcu_string(REG_SUBKEY, REG_VALUE, model)
+    registry::set_hkcu_string(REG_SUBKEY, REG_VALUE, model)
 }
 
 fn remove_registry() -> Result<()> {
-    infra::registry::delete_hkcu_value(REG_SUBKEY, REG_VALUE)
+    registry::delete_hkcu_value(REG_SUBKEY, REG_VALUE)
 }
 
 fn read_registry() -> Option<String> {
-    infra::registry::get_hkcu_string(REG_SUBKEY, REG_VALUE)
+    try_current_spoof_model().ok().flatten()
 }

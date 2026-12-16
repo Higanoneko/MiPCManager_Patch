@@ -36,3 +36,11 @@ fn starts_system_powershell_without_using_path() {
 
     assert_eq!(result.unwrap().trim(), "system-powershell");
 }
+
+#[test]
+fn stdout_before_a_failure_does_not_hide_it() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let error = run_powershell("'partial output'; throw 'failed after output'").unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("partial output") && message.contains("failed after output"));
+}

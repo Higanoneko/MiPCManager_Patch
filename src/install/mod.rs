@@ -3,7 +3,7 @@
 pub mod pc_manager_installer;
 pub mod xiaoai_installer;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -281,49 +281,8 @@ pub fn running_by_names(_names: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-/// 为目标文件创建备份 `<file>.orig.bak`。若备份已存在则保留（视其为最初的原始文件）。
-pub fn ensure_backup(file: &Path) -> Result<PathBuf> {
-    let bak = backup_path(file);
-    if !bak.exists() {
-        fs::copy(file, &bak)
-            .with_context(|| format!("备份失败 {} -> {}", file.display(), bak.display()))?;
-    }
-    Ok(bak)
-}
-
-/// 从备份还原目标文件。
-pub fn restore_backup(file: &Path) -> Result<()> {
-    let bak = backup_path(file);
-    if !bak.exists() {
-        bail!("未找到备份文件 {}", bak.display());
-    }
-    fs::copy(&bak, file)
-        .with_context(|| format!("还原失败 {} -> {}", bak.display(), file.display()))?;
-    Ok(())
-}
-
-/// 备份文件路径：在原文件名后追加 `.orig.bak`。
-pub fn backup_path(file: &Path) -> PathBuf {
-    let mut s = file.as_os_str().to_os_string();
-    s.push(".orig.bak");
-    PathBuf::from(s)
-}
-
-/// 原子写回：先写到同目录临时文件再替换，降低写坏风险。
-pub fn write_file_atomic(file: &Path, data: &[u8]) -> Result<()> {
-    let tmp = {
-        let mut s = file.as_os_str().to_os_string();
-        s.push(".patch.tmp");
-        PathBuf::from(s)
-    };
-    fs::write(&tmp, data).with_context(|| format!("写入临时文件失败 {}", tmp.display()))?;
-    // Windows 上 rename 覆盖已存在文件会失败，先删原文件。
-    if file.exists() {
-        fs::remove_file(file).with_context(|| format!("删除旧文件失败 {}", file.display()))?;
-    }
-    fs::rename(&tmp, file).with_context(|| format!("替换文件失败 {}", file.display()))?;
-    Ok(())
-}
+mod files;
+pub use files::{backup_path, ensure_backup, restore_backup, write_file_atomic};
 
 #[cfg(test)]
 mod tests {
@@ -377,4 +336,49 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn failed_rename_preserves_original() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = fixture_root("atomic_preserve");
+        let dst = root.join("target.bin");
+        fs::write(&dst, b"original").unwrap();
+
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&dst)
+            .unwrap();
+
+        let err = write_file_atomic(&dst, b"replacement").unwrap_err();
+        drop(_lock);
+
+        assert_eq!(
+            fs::read(&dst).unwrap(),
+            b"original",
+            "替换失败后原文件被丢失: {err:#}"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".patch.tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "失败后不应残留临时文件");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_backup_writes_atomically() {
+        let root = fixture_root("restore_atomic");
+        let dst = root.join("config.bin");
+        fs::write(&dst, b"factory").unwrap();
+        ensure_backup(&dst).unwrap();
+        write_file_atomic(&dst, b"modified").unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"modified");
+
+        restore_backup(&dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"factory");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

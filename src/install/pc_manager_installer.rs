@@ -8,7 +8,7 @@ use crate::{i18n, infra::powershell::system_powershell_path};
 /// 安装包所属产品。
 ///
 /// - `XiaomiPcManager`：完整版小米电脑管家，支持全部补丁（含设备伪装）。
-/// - `PcContinuity`：小米互联 / 互联互通，仅支持地区伪装，不支持设备伪装。
+/// - `PcContinuity`：小米互联 / 互联互通，仅支持地区伪装。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallerKind {
     XiaomiPcManager,
@@ -217,9 +217,7 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
         Err(error) => return Err(error).context(format!("无法读取 {}", proxy.display())),
     };
     let backup = crate::install::backup_path(&proxy);
-    let backup_existed = backup.exists();
-    let temporary = patch_temporary_path(&proxy);
-    let temporary_existed = temporary.exists();
+    let backup_existed = backup.try_exists()?;
     if let Err(error) = prepare_installer(&installer) {
         let deploy_error = error.context(format!("无法为安装包部署 {}", proxy.display()));
         return Err(rollback_after_error(
@@ -228,10 +226,23 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
             previous_proxy.as_deref(),
             &backup,
             backup_existed,
-            &temporary,
-            temporary_existed,
+            None,
         ));
     }
+    let previous_spoof = match crate::patches::device::try_current_spoof_model() {
+        Ok(prev) => prev,
+        Err(error) => {
+            let reg_error = error.context("无法读取原有 SpoofDevice 注册表状态");
+            return Err(rollback_after_error(
+                reg_error,
+                &proxy,
+                previous_proxy.as_deref(),
+                &backup,
+                backup_existed,
+                None,
+            ));
+        }
+    };
     let default_model = crate::devicelist::default_code();
     if let Err(error) = crate::patches::device::ensure_spoof_model(default_model) {
         let reg_error = error.context("无法写入 SpoofDevice 伪装机型");
@@ -241,16 +252,28 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
             previous_proxy.as_deref(),
             &backup,
             backup_existed,
-            &temporary,
-            temporary_existed,
+            Some(previous_spoof.as_deref()),
         ));
     }
 
-    let proxy = proxy
+    let proxy_canon = match proxy
         .canonicalize()
-        .with_context(|| format!("无法解析代理路径 {}", proxy.display()))?;
+        .with_context(|| format!("无法解析代理路径 {}", proxy.display()))
+    {
+        Ok(p) => p,
+        Err(err) => {
+            return Err(rollback_after_error(
+                err,
+                &proxy,
+                previous_proxy.as_deref(),
+                &backup,
+                backup_existed,
+                Some(previous_spoof.as_deref()),
+            ));
+        }
+    };
 
-    match launch_suspended_inject_and_patch(&installer, parent, &proxy) {
+    match launch_suspended_inject_and_patch(&installer, parent, &proxy_canon) {
         Ok(pid) => Ok(pid),
         Err(error) => {
             let launch_error =
@@ -261,8 +284,7 @@ pub fn launch_installer(installer: &Path) -> Result<u32> {
                 previous_proxy.as_deref(),
                 &backup,
                 backup_existed,
-                &temporary,
-                temporary_existed,
+                Some(previous_spoof.as_deref()),
             ))
         }
     }
@@ -733,17 +755,9 @@ fn rollback_after_error(
     previous: Option<&[u8]>,
     backup: &Path,
     backup_existed: bool,
-    temporary: &Path,
-    temporary_existed: bool,
+    previous_spoof: Option<Option<&str>>,
 ) -> anyhow::Error {
-    match rollback_proxy(
-        proxy,
-        previous,
-        backup,
-        backup_existed,
-        temporary,
-        temporary_existed,
-    ) {
+    match rollback_proxy(proxy, previous, backup, backup_existed, previous_spoof) {
         Ok(()) => error,
         Err(rollback_error) => error.context(format!(
             "回滚 {} 也失败：{rollback_error:#}",
@@ -757,27 +771,36 @@ fn rollback_proxy(
     previous: Option<&[u8]>,
     backup: &Path,
     backup_existed: bool,
-    temporary: &Path,
-    temporary_existed: bool,
+    previous_spoof: Option<Option<&str>>,
 ) -> Result<()> {
-    if let Some(bytes) = previous {
-        fs::write(proxy, bytes).with_context(|| format!("无法恢复 {}", proxy.display()))?;
-    } else if proxy.exists() {
-        fs::remove_file(proxy).with_context(|| format!("无法移除 {}", proxy.display()))?;
+    let mut errors = Vec::new();
+    if let Some(prev_spoof) = previous_spoof
+        && let Err(err) = crate::patches::device::restore_spoof_model(prev_spoof)
+    {
+        errors.push(format!("无法恢复 SpoofDevice 注册表状态：{err:#}"));
     }
-    if !backup_existed && backup.exists() {
-        fs::remove_file(backup).with_context(|| format!("无法移除 {}", backup.display()))?;
+    let restored = match previous {
+        Some(bytes) if fs::read(proxy).ok().as_deref() == Some(bytes) => Ok(()),
+        Some(bytes) => crate::install::write_file_atomic(proxy, bytes),
+        None if proxy.is_file() => fs::remove_file(proxy).map_err(anyhow::Error::from),
+        None => Ok(()),
+    };
+    if let Err(err) = restored {
+        errors.push(format!("无法恢复 {}：{err:#}", proxy.display()));
+        if backup.is_file() {
+            errors.push(format!("已保留备份 {}", backup.display()));
+        }
+    } else if !backup_existed
+        && backup.is_file()
+        && let Err(err) = fs::remove_file(backup)
+    {
+        errors.push(format!("无法移除 {}：{err}", backup.display()));
     }
-    if !temporary_existed && temporary.is_file() {
-        fs::remove_file(temporary).with_context(|| format!("无法移除 {}", temporary.display()))?;
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", errors.join("；"))
     }
-    Ok(())
-}
-
-fn patch_temporary_path(file: &Path) -> PathBuf {
-    let mut path = file.as_os_str().to_os_string();
-    path.push(".patch.tmp");
-    PathBuf::from(path)
 }
 
 #[cfg(test)]
@@ -905,8 +928,13 @@ mod tests {
 
         // 非法 exe 会导致启动失败，但启动前应已释放 msimg32.dll；失败后回滚删除。
         assert!(launch_installer(&installer).is_err());
+        assert_eq!(
+            crate::patches::device::try_current_spoof_model().unwrap(),
+            None
+        );
 
         let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
+        assert!(!proxy.exists());
         // 启动失败会回滚代理；验证 prepare 路径对小米互联同样生效。
         let _ = prepare_installer(&installer).unwrap();
         assert!(
@@ -990,7 +1018,14 @@ mod tests {
         fs::write(&installer, b"not a Windows executable").unwrap();
         fs::write(&proxy, b"original proxy").unwrap();
 
+        crate::patches::device::ensure_spoof_model("previous-model").unwrap();
         assert!(launch_installer(&installer).is_err());
+        assert_eq!(
+            crate::patches::device::try_current_spoof_model()
+                .unwrap()
+                .as_deref(),
+            Some("previous-model")
+        );
 
         assert_eq!(fs::read(&proxy).unwrap(), b"original proxy");
         assert!(!crate::install::backup_path(&proxy).exists());
@@ -1002,29 +1037,77 @@ mod tests {
         let dir = fixture_dir("deploy_rollback");
         let installer = dir.join("Broken_XiaomiPCManager_fixture.exe");
         let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
-        let temporary = patch_temporary_path(&proxy);
+        let backup = crate::install::backup_path(&proxy);
+        let temporary = dir.join("msimg32.dll.patch.tmp");
         fs::write(&installer, b"not a Windows executable").unwrap();
         fs::write(&proxy, b"original proxy").unwrap();
+        // 让 backup 路径成为目录以真实触发 deploy_proxy 在准备阶段失败
+        fs::create_dir(&backup).unwrap();
         fs::create_dir(&temporary).unwrap();
 
-        assert!(launch_installer(&installer).is_err());
-
+        let error = launch_installer(&installer).unwrap_err();
+        assert!(format!("{error:#}").contains("备份路径不是文件"));
         assert_eq!(fs::read(&proxy).unwrap(), b"original proxy");
-        assert!(!crate::install::backup_path(&proxy).exists());
+        assert!(backup.is_dir(), "预先存在的 backup 目录不应被移除");
         assert!(temporary.is_dir(), "预先存在的临时路径不应被删除");
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// 用本机真实小米互联安装包验证旁路点定位（可选）。
     #[test]
+    fn rollback_keeps_the_only_backup_if_restore_fails() {
+        let dir = fixture_dir("rollback_all_steps");
+        let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
+        let backup = crate::install::backup_path(&proxy);
+        let temporary = dir.join("msimg32.dll.patch.tmp");
+        // 模拟无法写回原文件，备份是用户原件的唯一副本。
+        fs::create_dir(&proxy).unwrap();
+        fs::write(&backup, b"previous-bytes").unwrap();
+        fs::write(&temporary, b"stale-tmp").unwrap();
+
+        let err =
+            rollback_proxy(&proxy, Some(b"previous-bytes"), &backup, false, None).unwrap_err();
+        assert!(format!("{err:#}").contains(&proxy.display().to_string()));
+        assert_eq!(fs::read(&backup).unwrap(), b"previous-bytes");
+        // 原子写入自行清理本次创建的临时文件，旧版本的同名文件不属于本次操作。
+        assert_eq!(fs::read(&temporary).unwrap(), b"stale-tmp");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rollback_retains_original_until_locked_file_can_be_restored() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = fixture_dir("locked_rollback");
+        let file = dir.join("locked.dll");
+        fs::write(&file, b"original").unwrap();
+        let backup = crate::install::ensure_backup(&file).unwrap();
+        fs::write(&file, b"replacement").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let restore = || rollback_proxy(&file, Some(b"original"), &backup, false, None);
+        let error = restore().unwrap_err();
+        assert!(format!("{error:#}").contains(&backup.display().to_string()));
+        assert_eq!(fs::read(&backup).unwrap(), b"original");
+        drop(lock);
+        assert_eq!(fs::read(&file).unwrap(), b"replacement");
+        restore().unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"original");
+        assert!(!backup.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 用本机真实小米互联安装包验证旁路点定位（可选，需显式设置环境变量）。
+    #[test]
+    #[ignore = "requires MIPCM_PCC_INSTALLER_FIXTURE pointing to the real installer"]
     fn locates_match_product_in_real_pc_continuity_installer() {
-        let path = PathBuf::from(
-            r"C:\Users\32099\Documents\小米互联PC\小米互联最新版本_1.1.2.36_d887cad6.exe",
-        );
-        if !path.is_file() {
-            eprintln!("skip: installer fixture not present");
-            return;
-        }
+        let path = std::env::var_os("MIPCM_PCC_INSTALLER_FIXTURE")
+            .map(PathBuf::from)
+            .expect("MIPCM_PCC_INSTALLER_FIXTURE must point to the installer");
         let pe = fs::read(&path).unwrap();
         let rvas = find_match_product_patch_rvas(&pe).expect("应能定位旁路点");
         // 1.1.2.36：Preload / Match / WinVersionMatch

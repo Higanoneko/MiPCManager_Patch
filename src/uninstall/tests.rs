@@ -1,0 +1,253 @@
+use super::*;
+use std::cell::RefCell;
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn fixture_dir(label: &str) -> PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "mipcm_uninstall_{label}_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct MockUninstallHost {
+    program_data_mi: PathBuf,
+    local_appdata: PathBuf,
+    main_removed: bool,
+    main_exit_err: bool,
+    removed_services: RefCell<Vec<String>>,
+}
+
+impl UninstallHost for MockUninstallHost {
+    fn run_uninstaller(&self, _exe: &Path) -> Result<bool> {
+        if self.main_exit_err {
+            bail!("user cancelled");
+        }
+        Ok(self.main_removed)
+    }
+
+    fn remove_service(&self, name: &str) -> Result<bool> {
+        self.removed_services.borrow_mut().push(name.to_string());
+        Ok(true)
+    }
+
+    fn program_data_mi_dir(&self) -> PathBuf {
+        self.program_data_mi.clone()
+    }
+
+    fn local_appdata_dir(&self) -> Option<PathBuf> {
+        Some(self.local_appdata.clone())
+    }
+
+    fn sleep_post_uninstall(&self) {}
+}
+
+#[test]
+fn uninstaller_aborts_on_nonzero_exit_while_exe_remains() {
+    let dir = fixture_dir("abort_nonzero");
+    let exe = dir.join("uninstall.exe");
+    fs::write(&exe, b"stub").unwrap();
+
+    let err =
+        run_product_uninstaller_with(&exe, Duration::from_millis(50), |_| Ok(Some(1))).unwrap_err();
+    assert!(format!("{err:#}").contains("取消"));
+    assert!(exe.is_file());
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aborted_main_uninstaller_does_not_delete_services_or_data() {
+    let root = fixture_dir("cancel_cleanup");
+    let install_root = root.join("XiaomiPCManager");
+    let ver_dir = install_root.join("6.0.0.39");
+    let program_data_mi = root.join("ProgramData").join("MI");
+    let local_appdata = root.join("LocalAppData");
+    fs::create_dir_all(&ver_dir).unwrap();
+    fs::write(ver_dir.join("uninstall.exe"), b"stub").unwrap();
+    fs::create_dir_all(program_data_mi.join("Lyra")).unwrap();
+    fs::create_dir_all(program_data_mi.join("XiaoaiAgent")).unwrap();
+
+    let host = MockUninstallHost {
+        program_data_mi: program_data_mi.clone(),
+        local_appdata,
+        main_removed: false,
+        main_exit_err: false,
+        removed_services: RefCell::new(Vec::new()),
+    };
+    let mut log = Vec::new();
+    let err = uninstall_xiaomi_pc_manager_with(
+        &install_root,
+        &root.join("AIService"),
+        &root.join("MiService"),
+        &mut log,
+        &host,
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("未确认完成"));
+    assert!(host.removed_services.borrow().is_empty());
+    assert!(program_data_mi.join("Lyra").is_dir());
+    assert!(program_data_mi.join("XiaoaiAgent").is_dir());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn confirmed_uninstall_preserves_unrelated_mi_data_and_nonempty_parent_temp() {
+    let root = fixture_dir("scoped_cleanup");
+    let install_root = root.join("XiaomiPCManager");
+    let ver_dir = install_root.join("6.0.0.39");
+    let program_data_mi = root.join("ProgramData").join("MI");
+    let local_appdata = root.join("LocalAppData");
+    let timi_temp = local_appdata.join("Temp").join("Timi Personal Computing");
+
+    fs::create_dir_all(&ver_dir).unwrap();
+    fs::write(ver_dir.join("uninstall.exe"), b"stub").unwrap();
+    fs::create_dir_all(program_data_mi.join("Lyra")).unwrap();
+    fs::create_dir_all(program_data_mi.join("XiaoaiAgent")).unwrap();
+    fs::create_dir_all(timi_temp.join("XiaomiPCManagerTMPX")).unwrap();
+    fs::create_dir_all(timi_temp.join("OtherTimiAppTMPX")).unwrap();
+
+    let host = MockUninstallHost {
+        program_data_mi: program_data_mi.clone(),
+        local_appdata,
+        main_removed: true,
+        main_exit_err: false,
+        removed_services: RefCell::new(Vec::new()),
+    };
+    let mut log = Vec::new();
+    uninstall_xiaomi_pc_manager_with(
+        &install_root,
+        &root.join("AIService"),
+        &root.join("MiService"),
+        &mut log,
+        &host,
+    )
+    .unwrap();
+
+    assert!(!program_data_mi.join("Lyra").exists());
+    assert!(
+        program_data_mi.join("XiaoaiAgent").is_dir(),
+        "必须保留非小米电脑管家的兄弟产品数据目录"
+    );
+    assert!(!timi_temp.join("XiaomiPCManagerTMPX").exists());
+    assert!(
+        timi_temp.join("OtherTimiAppTMPX").is_dir(),
+        "非空父目录 Timi Personal Computing 不应被误删"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn nonzero_selfdelete_cleanup_failure_and_cancelled_subproduct_checks() {
+    // 1. 退出码非 0 且自删仍必须判定失败，不得放行破坏性清理
+    let dir1 = fixture_dir("r2_nonzero_selfdel");
+    let exe1 = dir1.join("uninstall.exe");
+    fs::write(&exe1, b"stub").unwrap();
+    let res1 = run_product_uninstaller_with(&exe1, Duration::ZERO, |p| {
+        fs::remove_file(p)?;
+        Ok(Some(1))
+    });
+    assert!(res1.is_err());
+    fs::remove_dir_all(dir1).unwrap();
+
+    // 2. 服务删除失败时必须返回错误
+    struct FailingCleanupHost {
+        temp: PathBuf,
+        removed: RefCell<Vec<String>>,
+        fail_cleanup: bool,
+    }
+    impl UninstallHost for FailingCleanupHost {
+        fn run_uninstaller(&self, exe: &Path) -> Result<bool> {
+            if exe.starts_with(self.temp.join("AIService")) {
+                return Ok(false);
+            }
+            run_product_uninstaller_with(exe, Duration::ZERO, |p| {
+                fs::remove_file(p)?;
+                Ok(Some(0))
+            })
+        }
+        fn remove_service(&self, name: &str) -> Result<bool> {
+            self.removed.borrow_mut().push(name.to_owned());
+            if self.fail_cleanup {
+                bail!("simulated service cleanup failure")
+            }
+            Ok(true)
+        }
+        fn program_data_mi_dir(&self) -> PathBuf {
+            self.temp.join("ProgramData").join("MI")
+        }
+        fn local_appdata_dir(&self) -> Option<PathBuf> {
+            Some(self.temp.join("AppData"))
+        }
+        fn sleep_post_uninstall(&self) {}
+    }
+
+    let temp2 = fixture_dir("r2_cleanup_fail");
+    for root in ["XiaomiPCManager", "AIService"] {
+        let ver = temp2.join(root).join("6.0.0.39");
+        fs::create_dir_all(&ver).unwrap();
+        fs::write(ver.join("uninstall.exe"), b"stub").unwrap();
+    }
+    let host2 = FailingCleanupHost {
+        temp: temp2.clone(),
+        removed: RefCell::new(Vec::new()),
+        fail_cleanup: true,
+    };
+    let mut log2 = Vec::new();
+    let res2 = uninstall_xiaomi_pc_manager_with(
+        &temp2.join("XiaomiPCManager"),
+        &temp2.join("AIService"),
+        &temp2.join("MiService"),
+        &mut log2,
+        &host2,
+    );
+    assert!(res2.is_err());
+    fs::remove_dir_all(temp2).unwrap();
+
+    // 3. AIService 卸载取消时必须保留 AIService 数据、服务与 AIServiceTMPX
+    let temp3 = fixture_dir("r2_cancel_sub");
+    for root in ["XiaomiPCManager", "AIService"] {
+        let ver = temp3.join(root).join("6.0.0.39");
+        fs::create_dir_all(&ver).unwrap();
+        fs::write(ver.join("uninstall.exe"), b"stub").unwrap();
+    }
+    for folder in [
+        "ProgramData/MI/Lyra",
+        "ProgramData/MI/AIService",
+        "AppData/Temp/Timi Personal Computing/AIServiceTMPX",
+    ] {
+        let p = temp3.join(folder);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("file"), b"sample").unwrap();
+    }
+    let host3 = FailingCleanupHost {
+        temp: temp3.clone(),
+        removed: RefCell::new(Vec::new()),
+        fail_cleanup: false,
+    };
+    uninstall_xiaomi_pc_manager_with(
+        &temp3.join("XiaomiPCManager"),
+        &temp3.join("AIService"),
+        &temp3.join("MiService"),
+        &mut Vec::new(),
+        &host3,
+    )
+    .unwrap();
+    assert!(temp3.join("ProgramData/MI/AIService/file").is_file());
+    assert!(
+        temp3
+            .join("AppData/Temp/Timi Personal Computing/AIServiceTMPX/file")
+            .is_file()
+    );
+    assert!(!host3.removed.borrow().iter().any(|n| n == "AIService"));
+    fs::remove_dir_all(temp3).unwrap();
+}
