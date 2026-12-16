@@ -3,12 +3,14 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Paragraph, Tabs},
+    widgets::{Block, Borders, Clear, Paragraph, Tabs},
 };
 
 use super::theme;
+use mipcmanager_patch::i18n::{self, Lang};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub fn draw_tabs(f: &mut Frame, area: Rect, titles: &[&str], active: usize) {
     let items: Vec<Line> = titles
@@ -112,160 +114,137 @@ pub fn draw_patch_row(
     }
 }
 
-pub fn draw_log_panel(f: &mut Frame, area: Rect, log: &[String], scroll: usize, focused: bool) {
-    let block = draw_content_block("日志", focused);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+/// 按实际终端列宽拆行，保留中文、组合字符和长路径。每行直接借用原文。
+fn display_rows(text: &str, width: u16) -> Vec<&str> {
+    let width = usize::from(width.max(1));
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let span = Span::raw(line);
+        if span.width() <= width {
+            rows.push(line);
+            continue;
+        }
+        let (mut start, mut columns) = (0, 0);
+        for (end, part) in line.grapheme_indices(true) {
+            let size = Span::raw(part).width();
+            if columns + size > width && end > start {
+                rows.push(&line[start..end]);
+                start = end;
+                columns = 0;
+            }
+            columns += size;
+        }
+        rows.push(&line[start..]);
+    }
+    rows
+}
 
-    let visible = inner.height as usize;
-    if log.is_empty() {
+fn log_style(line: &str) -> Style {
+    if line.contains('✗') || line.contains("失败") || line.contains("Error") {
+        theme::mini_log_error()
+    } else if line.contains('⚠') {
+        Style::default().fg(theme::YELLOW)
+    } else if line.contains('✓') || line.contains("成功") {
+        theme::mini_log_success()
+    } else if line.starts_with("——") {
+        Style::default().fg(theme::CYAN)
+    } else {
+        theme::mini_log_info()
+    }
+}
+
+/// 完整日志按显示行从末尾滚动。底部预览只需排版最近的几条。
+pub fn draw_log(f: &mut Frame, area: Rect, log: &[String], offset: Option<&mut usize>, lang: Lang) {
+    if area.is_empty() {
+        return;
+    }
+    let full = offset.is_some();
+    let block = if full {
+        draw_content_block(i18n::tr("section.log", lang), true)
+    } else {
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(theme::border_default())
+            .style(Style::default().bg(theme::BG))
+    };
+    let inner = block.inner(area);
+    let visible = usize::from(inner.height);
+    let start = if full {
+        0
+    } else {
+        log.len().saturating_sub(visible)
+    };
+    let mut rows = Vec::new();
+    for line in &log[start..] {
+        let style = log_style(line);
+        rows.extend(
+            display_rows(line, inner.width)
+                .into_iter()
+                .map(|row| Line::styled(row, style)),
+        );
+    }
+    let mut end = rows.len();
+    let mut block = block;
+    if let Some(offset) = offset {
+        *offset = (*offset).min(rows.len().saturating_sub(visible));
+        end -= *offset;
+        if !rows.is_empty() {
+            block = block.title_top(Line::from(format!(" {end}/{} ", rows.len())).right_aligned());
+        }
+    }
+    f.render_widget(block, area);
+    if full && log.is_empty() {
         f.render_widget(
-            Paragraph::new("— no logs yet —")
+            Paragraph::new(i18n::tr("tui.log.empty", lang))
                 .style(theme::item_hint())
                 .alignment(Alignment::Center),
             inner,
         );
         return;
     }
-
-    let total = log.len();
-    let start = scroll
-        .saturating_sub(visible.saturating_sub(1))
-        .min(total.saturating_sub(visible));
-    let end = (start + visible).min(total);
-
-    let items: Vec<Line> = log[start..end]
-        .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            let idx = start + i;
-            let is_cursor = focused && idx == scroll;
-            let base = if line.contains("✓") || line.contains("成功") {
-                theme::mini_log_success()
-            } else if line.contains("✗") || line.contains("失败") || line.contains("Error") {
-                theme::mini_log_error()
-            } else if line.contains("⚠") {
-                Style::default().fg(theme::YELLOW)
-            } else if line.starts_with("——") {
-                Style::default().fg(theme::CYAN)
-            } else {
-                theme::mini_log_info()
-            };
-
-            let style = if is_cursor {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                base
-            };
-
-            Line::from(Span::styled(line.as_str(), style))
-        })
-        .collect();
-
-    f.render_widget(Paragraph::new(Text::from(items)), inner);
-
-    if total > visible {
-        let pct = ((scroll as f32 / total as f32) * 100.0) as usize;
-        let indicator = format!("{pct}%");
-        f.render_widget(
-            Paragraph::new(indicator)
-                .style(theme::item_hint())
-                .alignment(Alignment::Right),
-            Rect::new(
-                inner.x,
-                inner.y + inner.height.saturating_sub(1),
-                inner.width,
-                1,
-            ),
-        );
-    }
+    let first = end.saturating_sub(visible);
+    let lines: Vec<_> = rows.drain(first..end).collect();
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
-pub fn draw_mini_log(f: &mut Frame, area: Rect, log: &[String]) {
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(theme::border_default())
-        .style(Style::default().bg(theme::BG));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let visible = inner.height as usize;
-    if log.is_empty() {
-        f.render_widget(Paragraph::new("").style(theme::item_hint()), inner);
-        return;
-    }
-
-    let total = log.len();
-    let start = total.saturating_sub(visible);
-    let end = total;
-
-    let items: Vec<Line> = log[start..end]
-        .iter()
-        .map(|line| {
-            let base = if line.contains("✓") || line.contains("成功") {
-                theme::mini_log_success()
-            } else if line.contains("✗") || line.contains("失败") || line.contains("Error") {
-                theme::mini_log_error()
-            } else if line.contains("⚠") {
-                Style::default().fg(theme::YELLOW)
-            } else {
-                theme::mini_log_info()
-            };
-            Line::from(Span::styled(format!(" {line}"), base))
-        })
-        .collect();
-
-    f.render_widget(Paragraph::new(Text::from(items)), inner);
-
-    if total > 0 {
-        let indicator = format!("{}/{}", (total - 1).min(end), total);
-        f.render_widget(
-            Paragraph::new(indicator)
-                .style(theme::item_hint())
-                .alignment(Alignment::Right),
-            Rect::new(
-                inner.x,
-                inner.y + inner.height.saturating_sub(1),
-                inner.width,
-                1,
-            ),
-        );
-    }
-}
-
-pub fn draw_confirm_overlay(f: &mut Frame, parent: Rect, title: &str, message: &str, hint: &str) {
-    let w = message.lines().map(|l| l.len()).max().unwrap_or(40).min(70) as u16 + 8;
-    let h = (message.lines().count() + 4) as u16;
-    let x = parent.x + (parent.width.saturating_sub(w)) / 2;
-    let y = parent.y + (parent.height.saturating_sub(h)) / 2;
-    let popup = Rect::new(x, y, w.min(parent.width), h.min(parent.height));
-
+/// 不允许在显示不全时确认卸载，尤其是版本目录的后半段。
+pub fn draw_confirm_overlay(
+    f: &mut Frame,
+    parent: Rect,
+    title: &str,
+    message: &str,
+    hint: &str,
+    resize: &str,
+) -> bool {
+    let w = parent.width.min(82);
+    let rows = display_rows(message, w.saturating_sub(4));
+    let fits = rows.len() + 4 <= usize::from(parent.height)
+        && Span::raw(hint).width() + 4 <= usize::from(w);
+    let (rows, hint) = if fits {
+        (rows, hint)
+    } else {
+        (display_rows(resize, w.saturating_sub(4)), "Esc")
+    };
+    let h = parent.height.min((rows.len() + 4) as u16);
+    let x = parent.x + (parent.width - w) / 2;
+    let y = parent.y + (parent.height - h) / 2;
+    let popup = Rect::new(x, y, w, h);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::overlay_border())
         .title(format!(" {title} "))
+        .title_bottom(Line::from(format!(" {hint} ")).centered())
         .style(theme::overlay_bg());
-
+    f.render_widget(Clear, popup);
     f.render_widget(block, popup);
     let inner = popup.inner(ratatui::layout::Margin {
         horizontal: 2,
         vertical: 1,
     });
-
-    let lines: Vec<Line> = message
-        .lines()
-        .map(|l| Line::from(Span::styled(l, theme::overlay_bg())))
-        .chain(std::iter::once(Line::from("")))
-        .chain(std::iter::once(Line::from(Span::styled(
-            hint,
-            Style::default().fg(theme::YELLOW).bg(theme::SURFACE),
-        ))))
-        .collect();
-
-    f.render_widget(Paragraph::new(Text::from(lines)), inner);
+    let lines: Vec<_> = rows.into_iter().map(Line::from).collect();
+    f.render_widget(Paragraph::new(lines).style(theme::overlay_bg()), inner);
+    fits
 }
 
 pub fn draw_input_overlay(f: &mut Frame, parent: Rect, title: &str, buffer: &str, hint: &str) {
@@ -281,6 +260,7 @@ pub fn draw_input_overlay(f: &mut Frame, parent: Rect, title: &str, buffer: &str
         .title(format!(" {title} "))
         .style(theme::overlay_bg());
 
+    f.render_widget(Clear, popup);
     f.render_widget(block, popup);
     let inner = popup.inner(ratatui::layout::Margin {
         horizontal: 2,
@@ -299,4 +279,17 @@ pub fn draw_input_overlay(f: &mut Frame, parent: Rect, title: &str, buffer: &str
             .alignment(Alignment::Center),
         Rect::new(inner.x, inner.y + 2, inner.width, 1),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_keeps_character_boundaries_and_explicit_empty_lines() {
+        assert_eq!(display_rows("A中B\r\n\nC", 3), ["A中", "B", "", "C"]);
+        assert_eq!(display_rows("a\u{301}b", 1), ["a\u{301}", "b"]);
+        let text = "\t互联地区\t（测试）";
+        assert_eq!(display_rows(text, 4).concat(), text);
+    }
 }

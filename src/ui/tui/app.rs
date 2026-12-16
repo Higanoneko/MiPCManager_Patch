@@ -249,7 +249,7 @@ pub struct App {
     patch_idx: usize,
     patch_btn_idx: usize,
     uninstall_idx: usize,
-    log_scroll: usize,
+    log_offset: usize,
 
     region: String,
     device_preset_idx: usize,
@@ -257,6 +257,7 @@ pub struct App {
 
     input_mode: Option<InputMode>,
     confirm_mode: Option<ops::UninstallPlan>,
+    confirmation_visible: bool,
 
     load_status: fn() -> ops::InstallationStatus,
     status_lines: Vec<String>,
@@ -275,12 +276,13 @@ impl App {
             patch_idx: 0,
             patch_btn_idx: 0,
             uninstall_idx: 0,
-            log_scroll: 0,
+            log_offset: 0,
             region: "CN".into(),
             device_preset_idx: 0,
             custom_device_model: None,
             input_mode: None,
             confirm_mode: None,
+            confirmation_visible: false,
             load_status,
             status_lines: Vec::new(),
             full_features: false,
@@ -297,17 +299,24 @@ impl App {
         terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     ) -> Result<()> {
         let tick = Duration::from_millis(50);
-        loop {
-            self.poll_operation();
+        'draw: loop {
             terminal.draw(|f| self.render(f))?;
-
-            if event::poll(tick)?
-                && let Event::Key(key) = event::read()?
+            // 空闲时阻塞等待按键或窗口变化，只有后台任务在运行时才轮询。
+            while self.operation.is_some() && !event::poll(tick)? {
+                self.poll_operation();
+                if self.operation.is_none() {
+                    continue 'draw;
+                }
+            }
+            if let Event::Key(key) = event::read()?
                 && key.kind != KeyEventKind::Release
+                && !(key.kind == KeyEventKind::Repeat
+                    && matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Y')))
                 && !self.handle_key(key.code)
             {
                 return Ok(());
             }
+            self.poll_operation();
         }
     }
 
@@ -338,7 +347,7 @@ impl App {
             KeyCode::Char('s') | KeyCode::Char('S') => {
                 self.refresh_status();
                 self.log.extend(self.status_lines.iter().cloned());
-                self.log_scroll = self.log.len().saturating_sub(1);
+                self.log_offset = 0;
                 self.tab = Tab::Log;
                 return true;
             }
@@ -368,7 +377,7 @@ impl App {
                             Ok(region) => self.region = region,
                             Err(_) => {
                                 self.log.push(i18n::tr("region.invalid", self.lang).into());
-                                self.log_scroll = self.log.len().saturating_sub(1);
+                                self.log_offset = 0;
                             }
                         }
                         return true;
@@ -379,7 +388,7 @@ impl App {
                         self.log.push(
                             i18n::tr("tui.log.model.set", self.lang).replace("{model}", &model),
                         );
-                        self.log_scroll = self.log.len().saturating_sub(1);
+                        self.log_offset = 0;
                     }
                 }
             }
@@ -400,7 +409,7 @@ impl App {
 
     fn handle_confirm_key(&mut self, code: KeyCode) -> bool {
         match code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
+            KeyCode::Char('y') | KeyCode::Char('Y') if self.confirmation_visible => {
                 if let Some(plan) = self.confirm_mode.take() {
                     let label = i18n::tr("tui.op.uninstall.product", self.lang).to_owned();
                     self.start_operation(label, move || ops::uninstall_product(plan));
@@ -477,6 +486,7 @@ impl App {
                 }
                 UninstallRow::Product => match ops::prepare_uninstall_product() {
                     Ok(plan) => {
+                        self.confirmation_visible = false;
                         self.confirm_mode = Some(plan);
                     }
                     Err(e) => {
@@ -484,7 +494,7 @@ impl App {
                             i18n::tr("tui.log.uninstall.fetch.error", self.lang)
                                 .replace("{error}", &format!("{e:#}")),
                         );
-                        self.log_scroll = self.log.len().saturating_sub(1);
+                        self.log_offset = 0;
                     }
                 },
             },
@@ -500,25 +510,16 @@ impl App {
     }
 
     fn handle_log_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.log_scroll = self.log_scroll.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.log_scroll + 1 < self.log.len() {
-                    self.log_scroll += 1;
-                }
-            }
-            KeyCode::PageUp => {
-                self.log_scroll = self.log_scroll.saturating_sub(10);
-            }
-            KeyCode::PageDown => {
-                self.log_scroll = (self.log_scroll + 10).min(self.log.len().saturating_sub(1));
-            }
-            KeyCode::Home => self.log_scroll = 0,
-            KeyCode::End => self.log_scroll = self.log.len().saturating_sub(1),
-            _ => {}
-        }
+        // 每次绘制按实际终端宽度校正最大偏移。
+        self.log_offset = match code {
+            KeyCode::Up | KeyCode::Char('k') => self.log_offset.saturating_add(1),
+            KeyCode::Down | KeyCode::Char('j') => self.log_offset.saturating_sub(1),
+            KeyCode::PageUp => self.log_offset.saturating_add(10),
+            KeyCode::PageDown => self.log_offset.saturating_sub(10),
+            KeyCode::Home => usize::MAX,
+            KeyCode::End => 0,
+            _ => self.log_offset,
+        };
     }
 
     // ── Helpers ────────────────────────────────────────────────
@@ -541,7 +542,7 @@ impl App {
                     .replace("{code}", &device.code)
                     .replace("{name}", &device.name),
             );
-            self.log_scroll = self.log.len().saturating_sub(1);
+            self.log_offset = 0;
         }
     }
 
@@ -579,7 +580,7 @@ impl App {
             Ok(handle) => self.operation = Some(RunningOperation { label, handle }),
             Err(error) => self.log.push(format!("✗ {label} · {error}")),
         }
-        self.log_scroll = self.log.len().saturating_sub(1);
+        self.log_offset = 0;
     }
 
     fn poll_operation(&mut self) {
@@ -612,11 +613,11 @@ impl App {
                 i18n::tr("tui.log.worker.failed", self.lang)
             )),
         }
-        self.log_scroll = self.log.len().saturating_sub(1);
+        self.log_offset = 0;
     }
 
     // ── Rendering ──────────────────────────────────────────────
-    fn render(&self, f: &mut Frame) {
+    fn render(&mut self, f: &mut Frame) {
         let area = f.area();
         let bg = Block::default().style(Style::default().bg(theme::BG));
         f.render_widget(bg, area);
@@ -627,7 +628,11 @@ impl App {
                 Constraint::Length(2),
                 Constraint::Length(1),
                 Constraint::Min(0),
-                Constraint::Length(5),
+                Constraint::Length(if self.tab == Tab::Log || area.height < 16 {
+                    0
+                } else {
+                    5
+                }),
                 Constraint::Length(1),
             ])
             .split(area);
@@ -640,19 +645,26 @@ impl App {
             Tab::Patches => self.render_patches(f, chunks[2]),
             Tab::Install => self.render_install(f, chunks[2]),
             Tab::Uninstall => self.render_uninstall(f, chunks[2]),
-            Tab::Log => self.render_log_full(f, chunks[2]),
+            Tab::Log => widgets::draw_log(
+                f,
+                chunks[2],
+                &self.log,
+                Some(&mut self.log_offset),
+                self.lang,
+            ),
         }
 
-        widgets::draw_mini_log(f, chunks[3], &self.log);
-        self.render_shortcuts(f, chunks[4]);
+        widgets::draw_log(f, chunks[3], &self.log, None, self.lang);
 
+        self.render_shortcuts(f, chunks[4]);
         if let Some(ref confirm) = self.confirm_mode {
-            widgets::draw_confirm_overlay(
+            self.confirmation_visible = widgets::draw_confirm_overlay(
                 f,
                 area,
                 i18n::tr("tui.overlay.confirm", self.lang),
                 &confirm.description(),
                 i18n::tr("tui.overlay.confirm.yn", self.lang),
+                i18n::tr("tui.overlay.resize", self.lang),
             );
         }
         if let Some(ref input) = self.input_mode {
@@ -730,7 +742,7 @@ impl App {
     }
 
     fn render_patches(&self, f: &mut Frame, area: Rect) {
-        let block = widgets::draw_content_block("补丁操作", true);
+        let block = widgets::draw_content_block(i18n::tr("section.patches", self.lang), true);
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -769,16 +781,23 @@ impl App {
                     let model = self.current_device_model();
                     let preset = &devicelist::devices()[self.device_preset_idx];
                     let c = if self.custom_device_model.is_some() {
-                        " (自定义)"
+                        i18n::tr("tui.model.custom", lang)
                     } else {
                         ""
                     };
                     vec![Line::from(vec![
                         Span::styled(
-                            format!("  机型: {model} · {}{c}", preset.name),
+                            format!(
+                                "  {}: {model} · {}{c}",
+                                i18n::tr("tui.model.preset", lang),
+                                preset.name
+                            ),
                             Style::default().fg(theme::CYAN),
                         ),
-                        Span::styled("  [M]切换  [C]自定义", theme::item_hint()),
+                        Span::styled(
+                            format!("  {}", i18n::tr("tui.shortcuts.model.hint", lang)),
+                            theme::item_hint(),
+                        ),
                     ])]
                 }
                 _ => vec![],
@@ -800,7 +819,7 @@ impl App {
     }
 
     fn render_install(&self, f: &mut Frame, area: Rect) {
-        let block = widgets::draw_content_block("安装", true);
+        let block = widgets::draw_content_block(i18n::tr("section.install", self.lang), true);
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -864,7 +883,7 @@ impl App {
     }
 
     fn render_uninstall(&self, f: &mut Frame, area: Rect) {
-        let block = widgets::draw_content_block("卸载", true);
+        let block = widgets::draw_content_block(i18n::tr("section.uninstall", self.lang), true);
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -895,16 +914,12 @@ impl App {
         f.render_widget(List::new(items), inner);
     }
 
-    fn render_log_full(&self, f: &mut Frame, area: Rect) {
-        widgets::draw_log_panel(f, area, &self.log, self.log_scroll, true);
-    }
-
     fn render_shortcuts(&self, f: &mut Frame, area: Rect) {
         let lang = self.lang;
         let text = if self.input_mode.is_some() {
             i18n::tr("tui.shortcuts.input", lang)
         } else if self.confirm_mode.is_some() {
-            i18n::tr("tui.shortcuts.confirm", lang)
+            return;
         } else {
             match self.tab {
                 Tab::Patches => i18n::tr("tui.shortcuts.patches", lang),
@@ -979,6 +994,68 @@ mod tests {
         app.handle_key(KeyCode::Char('s'));
         assert!(app.tab == Tab::Log);
         assert_eq!(app.log.last().map(String::as_str), Some("fixture status"));
+    }
+
+    fn screen_text(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn narrow_terminal_displays_the_end_of_a_long_target_path_and_status() {
+        let mut terminal = Terminal::new(TestBackend::new(44, 24)).unwrap();
+        let path = format!("D:\\{}\\6.0.2.47", "测试版本目录\\".repeat(8));
+        terminal
+            .draw(|frame| {
+                assert!(widgets::draw_confirm_overlay(
+                    frame,
+                    frame.area(),
+                    "Confirm",
+                    &path,
+                    "Y / N",
+                    "Resize"
+                ));
+            })
+            .unwrap();
+        let popup = screen_text(&terminal);
+        assert!(popup.contains("2.47"), "{}", popup);
+        assert!(popup.contains("Y / N"));
+        let mut small = Terminal::new(TestBackend::new(24, 8)).unwrap();
+        small
+            .draw(|frame| {
+                assert!(!widgets::draw_confirm_overlay(
+                    frame,
+                    frame.area(),
+                    "Confirm",
+                    &path,
+                    "Y / N",
+                    "Resize"
+                ));
+            })
+            .unwrap();
+        assert!(screen_text(&small).contains("Resize"));
+        assert!(!screen_text(&small).contains("Y / N"));
+
+        let mut app = App::new(Lang::En, ops::InstallationStatus::default);
+        app.tab = Tab::Log;
+        app.log.push(format!("FIRST{}\nLAST", "测试".repeat(500)));
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let text = screen_text(&terminal);
+        assert!(text.contains("LAST"));
+        assert!(!text.contains("FIRST"));
+        app.handle_key(KeyCode::Home);
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let text = screen_text(&terminal);
+        assert!(text.contains("FIRST"));
+        assert!(!text.contains("LAST"));
+        app.handle_key(KeyCode::End);
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        assert!(screen_text(&terminal).contains("LAST"));
     }
 
     #[test]

@@ -2785,6 +2785,7 @@ dependencies = [
  "slint-build",
  "sysinfo",
  "tempfile",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
  "winreg",
 ]
