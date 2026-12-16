@@ -69,34 +69,12 @@ pub fn uninstall_msix(no_kill: bool) -> Result<Vec<String>> {
 
 /// 获取产品卸载描述（用于前端确认提示）。
 pub fn uninstall_product_description() -> Result<String> {
-    uninstall::uninstall_description()
+    Ok(uninstall::UninstallPlan::detect()?.description())
 }
 
-/// 卸载小米电脑管家 / 小米互联（完整流程：主程序 + 子产品 + 服务 + 文件清理）。
-///
-/// 此操作不可逆，调用方需在执行前获取用户确认。
+/// 完整卸载产品前须获取用户确认。
 pub fn uninstall_product() -> Result<Vec<String>> {
-    let mut log = Vec::new();
-
-    let manager_root = install::find_install_root();
-    let continuity_root = install::find_pc_continuity_root();
-
-    match (manager_root, continuity_root) {
-        (Some(_), Some(_)) => {
-            bail!("同时检测到小米电脑管家和小米互联，不支持同时安装。请逐一卸载。");
-        }
-        (Some(root), None) => {
-            uninstall::uninstall_xiaomi_pc_manager(&root, &mut log)?;
-        }
-        (None, Some(root)) => {
-            uninstall::uninstall_pc_continuity(&root, &mut log)?;
-        }
-        (None, None) => {
-            bail!("未检测到已安装的小米电脑管家或小米互联");
-        }
-    }
-
-    Ok(log)
+    uninstall::UninstallPlan::detect()?.execute()
 }
 
 // ===================== 安装 =====================

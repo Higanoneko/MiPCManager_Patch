@@ -292,154 +292,152 @@ impl UninstallHost for WindowsUninstallHost {
 
 // ── 完整卸载流程 ──
 
-/// 卸载小米电脑管家（完整流程）。
-pub fn uninstall_xiaomi_pc_manager(root: &Path, log: &mut Vec<String>) -> Result<()> {
-    let host = WindowsUninstallHost;
-    uninstall_xiaomi_pc_manager_with(
-        root,
-        Path::new(AI_SERVICE_ROOT),
-        Path::new(MI_SERVICE_ROOT),
-        log,
-        &host,
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Product {
+    Manager,
+    Continuity,
 }
 
-fn uninstall_xiaomi_pc_manager_with(
-    root: &Path,
-    ai_service_root: &Path,
-    mi_service_root: &Path,
-    log: &mut Vec<String>,
-    host: &dyn UninstallHost,
-) -> Result<()> {
-    log.push(format!("开始卸载小米电脑管家：{}", root.display()));
-
-    // 1. 找到版本目录并运行 uninstall.exe；若未确认完成或用户取消，立即中止，绝不破坏任何数据。
-    // 与状态和补丁入口保持一致，避免选中升级后遗留的未注册版本。
-    let version = crate::install::manager_version_dir(root)?;
-    let uninstall_exe = version.join("uninstall.exe");
-    log.push(format!("  正在运行卸载程序：{}", uninstall_exe.display()));
-    let removed = host.run_uninstaller(&uninstall_exe)?;
-    if !removed {
-        bail!(
-            "主程序卸载未确认完成（卸载程序仍存在，可能已取消）：{}",
-            uninstall_exe.display()
-        );
-    }
-    log.push("  ✓ 主程序卸载完成".to_string());
-
-    let mut cleanup_failures = Vec::new();
-
-    // 2. 卸载 AIService / MiService
-    let ai_outcome = uninstall_sub_product(log, ai_service_root, "AIService", host);
-    let mi_outcome = uninstall_sub_product(log, mi_service_root, "MiService", host);
-
-    // 3. 删除服务（若对应子产品被用户中止卸载，则保留该子产品服务）
-    log.push("  正在移除服务…".to_string());
-    let mut services: Vec<&str> = Vec::new();
-    if ai_outcome != SubUninstallOutcome::Aborted {
-        services.push("AIService");
-    }
-    if mi_outcome != SubUninstallOutcome::Aborted {
-        services.push("MiService");
-    }
-    services.extend_from_slice(MIPC_MANAGER_CORE_SERVICES);
-    for name in services {
-        match host.remove_service(name) {
-            Ok(true) => log.push(format!("    ✓ 已删除服务：{name}")),
-            Ok(false) => {}
-            Err(e) => {
-                let msg = format!("删除服务 {name} 失败：{e}");
-                log.push(format!("    ⚠ {msg}"));
-                cleanup_failures.push(msg);
-            }
+impl Product {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Manager => "小米电脑管家",
+            Self::Continuity => "小米互联 / 互联互通（HyperConnect / PcContinuity）",
         }
     }
-
-    host.sleep_post_uninstall();
-
-    // 4. 清理目录（仅删除当前产品归属子目录，不整目录删除 C:\ProgramData\MI）
-    log.push("  正在清理文件…".to_string());
-    cleanup_product_directories_with(
-        log,
-        true,
-        ai_outcome != SubUninstallOutcome::Aborted,
-        mi_outcome != SubUninstallOutcome::Aborted,
-        host,
-    );
-
-    if !cleanup_failures.is_empty() {
-        log.push(format!(
-            "⚠ 小米电脑管家残余清理未完全成功（失败 {} 项）",
-            cleanup_failures.len()
-        ));
-        bail!("卸载后部分服务清理失败：\n{}", cleanup_failures.join("\n"));
-    }
-
-    log.push("✓ 小米电脑管家卸载完成".to_string());
-    Ok(())
 }
 
-/// 卸载小米互联 / 互联互通（PcContinuity / HyperConnect，完整流程）。
-pub fn uninstall_pc_continuity(root: &Path, log: &mut Vec<String>) -> Result<()> {
-    let host = WindowsUninstallHost;
-    uninstall_pc_continuity_with(root, log, &host)
+/// 产品、版本和卸载目录统一解析，前端只接触描述和确认操作。
+#[derive(Debug, PartialEq, Eq)]
+pub struct UninstallPlan {
+    product: Product,
+    version: PathBuf,
 }
 
-fn uninstall_pc_continuity_with(
-    root: &Path,
-    log: &mut Vec<String>,
-    host: &dyn UninstallHost,
-) -> Result<()> {
-    log.push(format!(
-        "开始卸载小米互联 / 互联互通（HyperConnect / PcContinuity）：{}",
-        root.display()
-    ));
-
-    // 1. 找到版本目录并运行 uninstall.exe；若未确认完成或用户取消，立即中止。
-    let version = crate::install::latest_version_dir(root)?;
-    let uninstall_exe = version.join("uninstall.exe");
-    log.push(format!("  正在运行卸载程序：{}", uninstall_exe.display()));
-    let removed = host.run_uninstaller(&uninstall_exe)?;
-    if !removed {
-        bail!(
-            "主程序卸载未确认完成（卸载程序仍存在，可能已取消）：{}",
-            uninstall_exe.display()
-        );
+impl UninstallPlan {
+    pub(crate) fn detect() -> Result<Self> {
+        Self::from_roots(
+            crate::install::find_install_root().as_deref(),
+            crate::install::find_pc_continuity_root().as_deref(),
+        )
     }
-    log.push("  ✓ 主程序卸载完成".to_string());
 
-    let mut cleanup_failures = Vec::new();
+    fn from_roots(manager: Option<&Path>, continuity: Option<&Path>) -> Result<Self> {
+        let (product, version) = match (manager, continuity) {
+            (Some(_), Some(_)) => bail!("同时检测到小米电脑管家和小米互联，请逐一卸载。"),
+            (Some(root), None) => (Product::Manager, crate::install::manager_version_dir(root)?),
+            (None, Some(root)) => (
+                Product::Continuity,
+                crate::install::latest_version_dir(root)?,
+            ),
+            (None, None) => bail!("未检测到已安装的小米电脑管家或小米互联"),
+        };
+        Ok(Self { product, version })
+    }
 
-    // 2. 删除服务
-    log.push("  正在移除服务…".to_string());
-    for name in PC_CONTINUITY_SERVICES {
-        match host.remove_service(name) {
-            Ok(true) => log.push(format!("    ✓ 已删除服务：{name}")),
-            Ok(false) => {}
-            Err(e) => {
-                let msg = format!("删除服务 {name} 失败：{e}");
-                log.push(format!("    ⚠ {msg}"));
-                cleanup_failures.push(msg);
+    pub fn description(&self) -> String {
+        let components = match self.product {
+            Product::Manager => "\n包含主程序、AIService 和 MiService",
+            Product::Continuity => "",
+        };
+        format!(
+            "将卸载{}\n\n版本目录：{}{}\n将清理相关服务和临时文件。\n\n此操作不可逆！",
+            self.product.label(),
+            self.version.display(),
+            components
+        )
+    }
+
+    pub(crate) fn execute(self) -> Result<Vec<String>> {
+        self.execute_with(
+            Path::new(AI_SERVICE_ROOT),
+            Path::new(MI_SERVICE_ROOT),
+            &WindowsUninstallHost,
+        )
+    }
+
+    fn execute_with(
+        self,
+        ai_root: &Path,
+        mi_root: &Path,
+        host: &dyn UninstallHost,
+    ) -> Result<Vec<String>> {
+        let label = self.product.label();
+        let exe = self.version.join("uninstall.exe");
+        let mut log = vec![
+            format!("开始卸载{label}：{}", self.version.display()),
+            format!("  正在运行卸载程序：{}", exe.display()),
+        ];
+        if !host.run_uninstaller(&exe)? {
+            bail!(
+                "主程序卸载未确认完成（卸载程序仍存在，可能已取消）：{}",
+                exe.display()
+            );
+        }
+        log.push("  ✓ 主程序卸载完成".into());
+
+        let cleanup = match self.product {
+            Product::Manager => Cleanup {
+                product: self.product,
+                ai: uninstall_sub_product(&mut log, ai_root, "AIService", host)
+                    != SubUninstallOutcome::Aborted,
+                mi: uninstall_sub_product(&mut log, mi_root, "MiService", host)
+                    != SubUninstallOutcome::Aborted,
+            },
+            Product::Continuity => Cleanup {
+                product: self.product,
+                ai: false,
+                mi: false,
+            },
+        };
+        cleanup.run(&mut log, host)?;
+        log.push(format!("✓ {label}卸载完成"));
+        Ok(log)
+    }
+}
+
+/// 子产品取消卸载时，服务和数据应一起保留。
+struct Cleanup {
+    product: Product,
+    ai: bool,
+    mi: bool,
+}
+
+impl Cleanup {
+    fn run(&self, log: &mut Vec<String>, host: &dyn UninstallHost) -> Result<()> {
+        log.push("  正在移除服务…".into());
+        let mut services = Vec::new();
+        if self.ai {
+            services.push("AIService");
+        }
+        if self.mi {
+            services.push("MiService");
+        }
+        services.extend_from_slice(match self.product {
+            Product::Manager => MIPC_MANAGER_CORE_SERVICES,
+            Product::Continuity => PC_CONTINUITY_SERVICES,
+        });
+        let mut failures = Vec::new();
+        for name in services {
+            match host.remove_service(name) {
+                Ok(true) => log.push(format!("    ✓ 已删除服务：{name}")),
+                Ok(false) => {}
+                Err(e) => {
+                    let msg = format!("删除服务 {name} 失败：{e}");
+                    log.push(format!("    ⚠ {msg}"));
+                    failures.push(msg);
+                }
             }
         }
+
+        host.sleep_post_uninstall();
+        log.push("  正在清理文件…".into());
+        self.cleanup_directories(log, host);
+        if !failures.is_empty() {
+            bail!("卸载后部分服务清理失败：\n{}", failures.join("\n"));
+        }
+        Ok(())
     }
-
-    host.sleep_post_uninstall();
-
-    // 3. 清理目录
-    log.push("  正在清理文件…".to_string());
-    cleanup_product_directories_with(log, false, false, false, host);
-
-    if !cleanup_failures.is_empty() {
-        log.push(format!(
-            "⚠ 小米互联残余清理未完全成功（失败 {} 项）",
-            cleanup_failures.len()
-        ));
-        bail!("卸载后部分服务清理失败：\n{}", cleanup_failures.join("\n"));
-    }
-
-    log.push("✓ 小米互联 / 互联互通（HyperConnect / PcContinuity）卸载完成".to_string());
-    Ok(())
 }
 
 /// 卸载子产品（AIService / MiService）。
@@ -486,41 +484,74 @@ fn uninstall_sub_product(
     }
 }
 
-/// 清理产品相关目录和临时文件（绝不整目录误删可能被其它小米软件共享的父目录）。
-fn cleanup_product_directories_with(
-    log: &mut Vec<String>,
-    is_manager: bool,
-    clean_aiservice: bool,
-    clean_miservice: bool,
-    host: &dyn UninstallHost,
-) {
-    let program_data_mi = host.program_data_mi_dir();
-    cleanup_program_data(
-        &program_data_mi,
-        is_manager,
-        clean_aiservice,
-        clean_miservice,
-        log,
-    );
+impl Cleanup {
+    /// 仅清理所属子目录，保留其它小米产品的文件。
+    fn cleanup_directories(&self, log: &mut Vec<String>, host: &dyn UninstallHost) {
+        self.cleanup_program_data(&host.program_data_mi_dir(), log);
 
-    if let Some(localappdata) = host.local_appdata_dir() {
-        let timi_temp = localappdata.join("Temp").join("Timi Personal Computing");
+        if let Some(localappdata) = host.local_appdata_dir() {
+            let timi_temp = localappdata.join("Temp").join("Timi Personal Computing");
 
-        let mut subdirs: Vec<&str> = Vec::new();
-        if is_manager {
-            subdirs.push("XiaomiPCManagerTMPX");
-            if clean_aiservice {
-                subdirs.push("AIServiceTMPX");
+            let mut subdirs: Vec<&str> = Vec::new();
+            if self.product == Product::Manager {
+                subdirs.push("XiaomiPCManagerTMPX");
+                if self.ai {
+                    subdirs.push("AIServiceTMPX");
+                }
+                if self.mi {
+                    subdirs.push("MiServiceTMPX");
+                }
+            } else {
+                subdirs.extend_from_slice(&["PcContinuityTMPX", "HyperConnectTMPX"]);
             }
-            if clean_miservice {
-                subdirs.push("MiServiceTMPX");
+
+            for sub in subdirs {
+                let dir = timi_temp.join(sub);
+                match remove_dir_if_exists(&dir) {
+                    Ok(true) => log.push(format!("    ✓ 已删除 {}", dir.display())),
+                    Ok(false) => {}
+                    Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", dir.display())),
+                }
             }
-        } else {
-            subdirs.extend_from_slice(&["PcContinuityTMPX", "HyperConnectTMPX"]);
+
+            // 仅当父目录为空时移除，防止误删其它产品或组件临时目录。
+            match remove_empty_dir_if_exists(&timi_temp) {
+                Ok(true) => log.push(format!("    ✓ 已删除空目录 {}", timi_temp.display())),
+                Ok(false) => {}
+                Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", timi_temp.display())),
+            }
+
+            // 新版 HyperConnect 的更新器缓存目录（Electron app-update）。
+            if self.product == Product::Continuity {
+                let updater_cache = localappdata.join("miclaw-updater");
+                match remove_dir_if_exists(&updater_cache) {
+                    Ok(true) => log.push(format!("    ✓ 已删除 {}", updater_cache.display())),
+                    Ok(false) => {}
+                    Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", updater_cache.display())),
+                }
+            }
+        }
+    }
+
+    fn cleanup_program_data(&self, program_data_mi: &Path, log: &mut Vec<String>) {
+        if !program_data_mi.is_dir() {
+            return;
         }
 
-        for sub in subdirs {
-            let dir = timi_temp.join(sub);
+        let mut targets: Vec<&str> = if self.product == Product::Manager {
+            MANAGER_PROGRAM_DATA_SUBDIRS.to_vec()
+        } else {
+            CONTINUITY_PROGRAM_DATA_SUBDIRS.to_vec()
+        };
+        if self.ai {
+            targets.push("AIService");
+        }
+        if self.mi {
+            targets.push("MiService");
+        }
+
+        for sub in targets {
+            let dir = program_data_mi.join(sub);
             match remove_dir_if_exists(&dir) {
                 Ok(true) => log.push(format!("    ✓ 已删除 {}", dir.display())),
                 Ok(false) => {}
@@ -528,89 +559,16 @@ fn cleanup_product_directories_with(
             }
         }
 
-        // 仅当父目录为空时移除，防止误删其它产品或组件临时目录。
-        match remove_empty_dir_if_exists(&timi_temp) {
-            Ok(true) => log.push(format!("    ✓ 已删除空目录 {}", timi_temp.display())),
-            Ok(false) => {}
-            Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", timi_temp.display())),
-        }
-
-        // 新版 HyperConnect 的更新器缓存目录（Electron app-update）。
-        if !is_manager {
-            let updater_cache = localappdata.join("miclaw-updater");
-            match remove_dir_if_exists(&updater_cache) {
-                Ok(true) => log.push(format!("    ✓ 已删除 {}", updater_cache.display())),
-                Ok(false) => {}
-                Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", updater_cache.display())),
-            }
-        }
-    }
-}
-
-fn cleanup_program_data(
-    program_data_mi: &Path,
-    is_manager: bool,
-    clean_aiservice: bool,
-    clean_miservice: bool,
-    log: &mut Vec<String>,
-) {
-    if !program_data_mi.is_dir() {
-        return;
-    }
-
-    let mut targets: Vec<&str> = if is_manager {
-        MANAGER_PROGRAM_DATA_SUBDIRS.to_vec()
-    } else {
-        CONTINUITY_PROGRAM_DATA_SUBDIRS.to_vec()
-    };
-    if clean_aiservice {
-        targets.push("AIService");
-    }
-    if clean_miservice {
-        targets.push("MiService");
-    }
-
-    for sub in targets {
-        let dir = program_data_mi.join(sub);
-        match remove_dir_if_exists(&dir) {
-            Ok(true) => log.push(format!("    ✓ 已删除 {}", dir.display())),
-            Ok(false) => {}
-            Err(e) => log.push(format!("    ⚠ 清理 {} 失败：{e}", dir.display())),
-        }
-    }
-
-    match remove_empty_dir_if_exists(program_data_mi) {
-        Ok(true) => log.push(format!("    ✓ 已删除空目录 {}", program_data_mi.display())),
-        Ok(false) => log.push(format!(
-            "    • {} 仍包含其他小米组件数据，已保留",
-            program_data_mi.display()
-        )),
-        Err(e) => log.push(format!(
-            "    ⚠ 清理 {} 失败：{e}",
-            program_data_mi.display()
-        )),
-    }
-}
-
-/// 获取卸载描述文本（用于前端确认提示）。
-pub fn uninstall_description() -> Result<String> {
-    let manager_root = crate::install::find_install_root();
-    let continuity_root = crate::install::find_pc_continuity_root();
-
-    match (manager_root, continuity_root) {
-        (Some(_), Some(_)) => {
-            bail!("同时检测到小米电脑管家和小米互联。\n当前不支持同时安装，请逐一卸载。")
-        }
-        (Some(root), None) => Ok(format!(
-            "将卸载 小米电脑管家\n\n安装目录：{}\n包含：主程序, AIService, MiService\n将删除所有相关服务与临时文件\n\n此操作不可逆！",
-            root.display()
-        )),
-        (None, Some(root)) => Ok(format!(
-            "将卸载 小米互联 / 互联互通（HyperConnect / PcContinuity）\n\n安装目录：{}\n将删除所有相关服务与临时文件\n\n此操作不可逆！",
-            root.display()
-        )),
-        (None, None) => {
-            bail!("未检测到已安装的小米电脑管家或小米互联")
+        match remove_empty_dir_if_exists(program_data_mi) {
+            Ok(true) => log.push(format!("    ✓ 已删除空目录 {}", program_data_mi.display())),
+            Ok(false) => log.push(format!(
+                "    • {} 仍包含其他小米组件数据，已保留",
+                program_data_mi.display()
+            )),
+            Err(e) => log.push(format!(
+                "    ⚠ 清理 {} 失败：{e}",
+                program_data_mi.display()
+            )),
         }
     }
 }

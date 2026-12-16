@@ -98,14 +98,14 @@ fn manager_uninstall_uses_the_registered_version_even_with_a_newer_leftover() {
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
     };
-    let error = uninstall_xiaomi_pc_manager_with(
-        &manager,
-        &root.path().join("AIService"),
-        &root.path().join("MiService"),
-        &mut Vec::new(),
-        &host,
-    )
-    .unwrap_err();
+    let error = UninstallPlan::from_roots(Some(&manager), None)
+        .unwrap()
+        .execute_with(
+            &root.path().join("AIService"),
+            &root.path().join("MiService"),
+            &host,
+        )
+        .unwrap_err();
     assert!(error.to_string().contains("6.0.0.39"), "{error:#}");
     assert!(host.removed_services.borrow().is_empty());
 }
@@ -129,15 +129,10 @@ fn aborted_main_uninstaller_does_not_delete_services_or_data() {
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
     };
-    let mut log = Vec::new();
-    let err = uninstall_xiaomi_pc_manager_with(
-        &install_root,
-        &root.join("AIService"),
-        &root.join("MiService"),
-        &mut log,
-        &host,
-    )
-    .unwrap_err();
+    let err = UninstallPlan::from_roots(Some(&install_root), None)
+        .unwrap()
+        .execute_with(&root.join("AIService"), &root.join("MiService"), &host)
+        .unwrap_err();
     assert!(format!("{err:#}").contains("未确认完成"));
     assert!(host.removed_services.borrow().is_empty());
     assert!(program_data_mi.join("Lyra").is_dir());
@@ -169,15 +164,10 @@ fn confirmed_uninstall_preserves_unrelated_mi_data_and_nonempty_parent_temp() {
         main_exit_err: false,
         removed_services: RefCell::new(Vec::new()),
     };
-    let mut log = Vec::new();
-    uninstall_xiaomi_pc_manager_with(
-        &install_root,
-        &root.join("AIService"),
-        &root.join("MiService"),
-        &mut log,
-        &host,
-    )
-    .unwrap();
+    UninstallPlan::from_roots(Some(&install_root), None)
+        .unwrap()
+        .execute_with(&root.join("AIService"), &root.join("MiService"), &host)
+        .unwrap();
 
     assert!(!program_data_mi.join("Lyra").exists());
     assert!(
@@ -249,14 +239,9 @@ fn nonzero_selfdelete_cleanup_failure_and_cancelled_subproduct_checks() {
         removed: RefCell::new(Vec::new()),
         fail_cleanup: true,
     };
-    let mut log2 = Vec::new();
-    let res2 = uninstall_xiaomi_pc_manager_with(
-        &temp2.join("XiaomiPCManager"),
-        &temp2.join("AIService"),
-        &temp2.join("MiService"),
-        &mut log2,
-        &host2,
-    );
+    let res2 = UninstallPlan::from_roots(Some(&temp2.join("XiaomiPCManager")), None)
+        .unwrap()
+        .execute_with(&temp2.join("AIService"), &temp2.join("MiService"), &host2);
     assert!(res2.is_err());
     fs::remove_dir_all(temp2).unwrap();
 
@@ -281,14 +266,10 @@ fn nonzero_selfdelete_cleanup_failure_and_cancelled_subproduct_checks() {
         removed: RefCell::new(Vec::new()),
         fail_cleanup: false,
     };
-    uninstall_xiaomi_pc_manager_with(
-        &temp3.join("XiaomiPCManager"),
-        &temp3.join("AIService"),
-        &temp3.join("MiService"),
-        &mut Vec::new(),
-        &host3,
-    )
-    .unwrap();
+    UninstallPlan::from_roots(Some(&temp3.join("XiaomiPCManager")), None)
+        .unwrap()
+        .execute_with(&temp3.join("AIService"), &temp3.join("MiService"), &host3)
+        .unwrap();
     assert!(temp3.join("ProgramData/MI/AIService/file").is_file());
     assert!(
         temp3
@@ -297,4 +278,33 @@ fn nonzero_selfdelete_cleanup_failure_and_cancelled_subproduct_checks() {
     );
     assert!(!host3.removed.borrow().iter().any(|n| n == "AIService"));
     fs::remove_dir_all(temp3).unwrap();
+}
+
+#[test]
+fn continuity_cleanup_keeps_manager_services_and_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("PcContinuity");
+    let version = root.join("2.0.0.1");
+    let host = MockUninstallHost {
+        program_data_mi: temp.path().join("ProgramData"),
+        local_appdata: temp.path().join("LocalAppData"),
+        main_removed: true,
+        main_exit_err: false,
+        removed_services: RefCell::new(Vec::new()),
+    };
+    fs::create_dir_all(&version).unwrap();
+    fs::write(version.join("uninstall.exe"), b"fixture").unwrap();
+    for name in ["PcContinuity", "AIService", "MiService", "XiaomiPcManager"] {
+        fs::create_dir_all(host.program_data_mi.join(name)).unwrap();
+    }
+    let plan = UninstallPlan::from_roots(None, Some(&root)).unwrap();
+    assert!(plan.description().contains("2.0.0.1"));
+    assert!(!plan.description().contains("AIService"));
+    plan.execute_with(&temp.path().join("ai"), &temp.path().join("mi"), &host)
+        .unwrap();
+    assert_eq!(&*host.removed_services.borrow(), PC_CONTINUITY_SERVICES);
+    assert!(!host.program_data_mi.join("PcContinuity").exists());
+    for name in ["AIService", "MiService", "XiaomiPcManager"] {
+        assert!(host.program_data_mi.join(name).is_dir());
+    }
 }
