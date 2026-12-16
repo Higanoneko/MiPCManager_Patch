@@ -120,11 +120,16 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     let ui_thread = std::thread::current().id();
     for _ in 0..2 {
         let calls = Arc::clone(&calls);
-        run_patch(&app, "模拟操作", move || {
-            assert_ne!(ui_thread, std::thread::current().id());
-            calls.fetch_add(1, Ordering::SeqCst);
-            anyhow::bail!("模拟写入失败")
-        });
+        run_task(
+            &app,
+            Some("模拟操作"),
+            ops::InstallationStatus::default,
+            move || {
+                assert_ne!(ui_thread, std::thread::current().id());
+                calls.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("模拟写入失败")
+            },
+        );
     }
     assert!(app.get_busy());
     app.window().dispatch_event(WindowEvent::CloseRequested);
@@ -133,7 +138,12 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     wait_for_completion(&app);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(app.get_last_error().contains("模拟写入失败"));
-    run_patch(&app, "模拟重试", || Ok(vec!["操作完成".into()]));
+    run_task(
+        &app,
+        Some("模拟重试"),
+        ops::InstallationStatus::default,
+        || Ok(vec!["操作完成".into()]),
+    );
     wait_for_completion(&app);
     assert!(app.get_last_error().is_empty());
     assert!(app.get_log_text().contains("操作完成"));

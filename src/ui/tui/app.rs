@@ -281,6 +281,7 @@ pub struct App {
     input_mode: Option<InputMode>,
     confirm_mode: Option<ConfirmMode>,
 
+    load_status: fn() -> ops::InstallationStatus,
     status_lines: Vec<String>,
     full_features: bool,
 
@@ -290,7 +291,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(tx: Sender<LogMessage>, lang: Lang) -> Self {
+    pub fn new(
+        tx: Sender<LogMessage>,
+        lang: Lang,
+        load_status: fn() -> ops::InstallationStatus,
+    ) -> Self {
         let mut app = Self {
             lang,
             tx,
@@ -305,6 +310,7 @@ impl App {
             custom_device_model: None,
             input_mode: None,
             confirm_mode: None,
+            load_status,
             status_lines: Vec::new(),
             full_features: false,
             log: Vec::new(),
@@ -602,7 +608,7 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
-        let status = ops::installation_status();
+        let status = (self.load_status)();
         self.rows = PatchRow::available(status.features);
         self.patch_idx = self.patch_idx.min(self.rows.len().saturating_sub(1));
         self.patch_btn_idx = self.patch_btn_idx.min(
@@ -1001,7 +1007,10 @@ mod tests {
     #[test]
     fn input_region_uses_same_validation_as_cli() {
         let (tx, _) = std::sync::mpsc::channel();
-        let mut app = App::new(tx, Lang::En);
+        let mut app = App::new(tx, Lang::En, || ops::InstallationStatus {
+            lines: vec!["fixture status".into()],
+            ..Default::default()
+        });
         for input in ["jp", "j1", "日本", ""] {
             app.handle_key(KeyCode::Char('c'));
             for ch in input.chars() {
@@ -1012,13 +1021,13 @@ mod tests {
         }
         app.handle_key(KeyCode::Char('s'));
         assert!(app.tab == Tab::Log);
-        assert!(!app.log.is_empty());
+        assert_eq!(app.log.last().map(String::as_str), Some("fixture status"));
     }
 
     #[test]
     fn narrow_terminal_handles_multibyte_status_and_log() {
         let (tx, _) = std::sync::mpsc::channel();
-        let mut app = App::new(tx, Lang::Zh);
+        let mut app = App::new(tx, Lang::Zh, ops::InstallationStatus::default);
         app.log.push("互联地区覆盖测试".repeat(18));
         app.status_lines = vec!["状态 — 跨地区剪贴板".repeat(10)];
         for width in [44, 80, 120] {

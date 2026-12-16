@@ -58,7 +58,7 @@ fn build_window(lang: i18n::Lang) -> AppWindow {
 }
 
 fn refresh(app: &AppWindow) {
-    run_task(app, None, || Ok(Vec::new()));
+    run_task(app, None, ops::installation_status, || Ok(Vec::new()));
 }
 
 fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
@@ -98,13 +98,14 @@ fn run_patch(
     label: &str,
     action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
 ) {
-    run_task(app, Some(label), action);
+    run_task(app, Some(label), ops::installation_status, action);
 }
 
 /// 所有耗时操作共用一个忙碌状态。文件事务和服务恢复完成前不接收第二个操作。
 fn run_task(
     app: &AppWindow,
     label: Option<&str>,
+    load_status: fn() -> ops::InstallationStatus,
     action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
 ) {
     if app.get_busy() || app.get_show_confirm() {
@@ -118,7 +119,7 @@ fn run_task(
         .name("mipcm-operation".into())
         .spawn(move || {
             let result = action();
-            let status = ops::installation_status();
+            let status = load_status();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(app) = weak.upgrade() else { return };
                 show_status(&app, status);
@@ -137,6 +138,57 @@ fn run_task(
 #[cfg(windows)]
 fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
     let app_weak = app.as_weak();
+
+    // 无输入参数的回调统一在这里绑定。仅持有弱引用，窗口销毁即失效。
+    let bind = |key: &'static str, action: fn() -> Result<Vec<String>>| {
+        let weak = app_weak.clone();
+        let label = i18n::tr(key, lang);
+        move || {
+            if let Some(app) = weak.upgrade() {
+                run_patch(&app, label, action);
+            }
+        }
+    };
+    app.on_revert_locale(bind("gui.op.locale.revert", || {
+        ops::revert_locale(None, true, false)
+    }));
+    app.on_revert_device(bind("gui.op.device.revert", || {
+        ops::revert_device(None, false)
+    }));
+    app.on_apply_control_center(bind("op.control.apply", || {
+        ops::apply_control_center(None, false)
+    }));
+    app.on_revert_control_center(bind("op.control.revert", || {
+        ops::revert_control_center(None, false)
+    }));
+    app.on_apply_camera(bind("gui.op.camera.apply", || {
+        ops::apply_camera(None, false)
+    }));
+    app.on_revert_camera(bind("gui.op.camera.revert", || {
+        ops::revert_camera(None, false)
+    }));
+    app.on_apply_hotkey(bind("gui.op.hotkey.apply", || {
+        ops::apply_mouse_hotkeys(None, false)
+    }));
+    app.on_revert_hotkey(bind("gui.op.hotkey.revert", || {
+        ops::revert_mouse_hotkeys(None, false)
+    }));
+    app.on_apply_audio_wifi(bind("gui.op.audio.wifi", || {
+        ops::apply_audio(ops::BroadcastMode::Wireless, None, false)
+    }));
+    app.on_apply_audio_lan(bind("gui.op.audio.lan", || {
+        ops::apply_audio(ops::BroadcastMode::Wired, None, false)
+    }));
+    app.on_revert_audio(bind("gui.op.audio.revert", || {
+        ops::revert_audio(None, false)
+    }));
+    app.on_apply_xiaoai(bind("gui.op.xiaoai.apply", || {
+        ops::apply_xiaoai(None, false)
+    }));
+    app.on_revert_xiaoai(bind("gui.op.xiaoai.revert", || {
+        ops::revert_xiaoai(None, false)
+    }));
+    app.on_uninstall_msix(bind("gui.op.uninstall.msix", || ops::uninstall_msix(false)));
 
     app.on_refresh({
         let app_weak = app_weak.clone();
@@ -166,16 +218,6 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         }
     });
 
-    app.on_revert_locale({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.locale.revert", lang), || {
-                ops::revert_locale(None, true, false)
-            });
-        }
-    });
-
     app.on_apply_device({
         let app_weak = app_weak.clone();
         move |model: SharedString| {
@@ -183,16 +225,6 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             let m = model.to_string();
             let label = i18n::tr("gui.op.device.apply", lang).replace("{model}", &m);
             run_patch(&app, &label, move || ops::apply_device(&m, None, false));
-        }
-    });
-
-    app.on_revert_device({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.device.revert", lang), || {
-                ops::revert_device(None, false)
-            });
         }
     });
 
@@ -206,132 +238,12 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         }
     });
 
-    app.on_apply_control_center({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("op.control.apply", lang), || {
-                ops::apply_control_center(None, false)
-            });
-        }
-    });
-
-    app.on_revert_control_center({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("op.control.revert", lang), || {
-                ops::revert_control_center(None, false)
-            });
-        }
-    });
-
-    app.on_apply_camera({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.camera.apply", lang), || {
-                ops::apply_camera(None, false)
-            });
-        }
-    });
-
-    app.on_revert_camera({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.camera.revert", lang), || {
-                ops::revert_camera(None, false)
-            });
-        }
-    });
-
-    app.on_apply_hotkey({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.hotkey.apply", lang), || {
-                ops::apply_mouse_hotkeys(None, false)
-            });
-        }
-    });
-
-    app.on_revert_hotkey({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.hotkey.revert", lang), || {
-                ops::revert_mouse_hotkeys(None, false)
-            });
-        }
-    });
-
-    app.on_apply_audio_wifi({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.audio.wifi", lang), || {
-                ops::apply_audio(ops::BroadcastMode::Wireless, None, false)
-            });
-        }
-    });
-
-    app.on_apply_audio_lan({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.audio.lan", lang), || {
-                ops::apply_audio(ops::BroadcastMode::Wired, None, false)
-            });
-        }
-    });
-
-    app.on_revert_audio({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.audio.revert", lang), || {
-                ops::revert_audio(None, false)
-            });
-        }
-    });
-
-    app.on_apply_xiaoai({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.xiaoai.apply", lang), || {
-                ops::apply_xiaoai(None, false)
-            });
-        }
-    });
-
-    app.on_revert_xiaoai({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.xiaoai.revert", lang), || {
-                ops::revert_xiaoai(None, false)
-            });
-        }
-    });
-
     app.on_clear_log({
         let app_weak = app_weak.clone();
         move || {
             let app = app_weak.unwrap();
             app.set_log_text("".into());
             app.set_last_error("".into());
-        }
-    });
-
-    app.on_uninstall_msix({
-        let app_weak = app_weak.clone();
-        move || {
-            let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.uninstall.msix", lang), || {
-                ops::uninstall_msix(false)
-            });
         }
     });
 

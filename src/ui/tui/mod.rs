@@ -15,7 +15,7 @@ use crossterm::{
 };
 use std::sync::mpsc;
 
-use mipcmanager_patch::i18n;
+use mipcmanager_patch::{i18n, ops};
 
 use self::app::App;
 
@@ -27,7 +27,7 @@ pub fn run() -> Result<()> {
     let lang = i18n::detect_lang();
     let (tx, rx) = mpsc::channel::<app::LogMessage>();
 
-    let mut app = App::new(tx, lang);
+    let mut app = App::new(tx, lang, ops::installation_status);
 
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
