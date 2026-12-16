@@ -79,13 +79,13 @@ pub fn status_lines() -> Vec<String> {
 
 fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
     out.push(format!("安装根目录：{}", root.display()));
-    match install::latest_version_dir(root) {
+    match install::manager_version_dir(root) {
         Ok(version) => {
             // 6.0 起组件迁入 <版本目录>\MiSmartShare；msimg32.dll 仍需与
             // XiaomiPCManager.exe 同目录，因此设备伪装始终检查版本目录本身。
             let is_v6 = install::is_v6_or_newer(&version);
             let component = install::component_dir(&version);
-            out.push(format!("最新版本目录：{}", version.display()));
+            out.push(format!("当前版本目录：{}", version.display()));
             out.push(format!(
                 "组件目录：{}（{}）",
                 component.display(),
@@ -96,6 +96,13 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
                 }
             ));
             push_file_status(&component.join(locale::TARGET_DLL), out);
+            if install::is_manager_60(&version) {
+                let path = version.join(crate::patches::control_center::TARGET_DLL);
+                match super::describe_control_center(&path) {
+                    Ok(lines) => out.extend(lines),
+                    Err(e) => out.push(format!("  控制中心读取失败：{e:#}")),
+                }
+            }
             if is_v6 {
                 out.push("  摄像头弹窗补丁：6.0 及以上版本不再需要".to_string());
             } else {

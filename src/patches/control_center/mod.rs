@@ -1,0 +1,225 @@
+//! 小米电脑管家 6.0 控制中心的机型适配。方案源自 Gosoki（MIT），见 THIRD_PARTY_NOTICES.md。
+//! 仅操作本地安装目录的 XiaomiPCManager.dll，不更改 BIOS、设备代号或驱动。
+
+use super::{PatchOutcome, PatchState};
+use crate::{
+    infra::{
+        dotnet::{self, Method, MethodHeader},
+        pe::PeImage,
+    },
+    install::{self, FileChange, FilePlan},
+};
+use anyhow::{Context, Result, ensure};
+use std::{ops::Range, path::Path};
+
+pub const TARGET_DLL: &str = "XiaomiPCManager.dll";
+const TYPE_NAME: &str = "DeviceModelConfig";
+const STATIC_BOOL_STRING: &[u8] = &[0, 1, 2, 14];
+const RETURN_TRUE: [u8; 2] = [0x17, 0x2a];
+
+#[derive(Debug)]
+pub struct Status {
+    pub state: PatchState,
+    pub eligible: usize,
+    pub applied: usize,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub outcome: PatchOutcome,
+    pub changed: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+struct Site {
+    name: String,
+    code: Range<usize>,
+    applied: bool,
+}
+
+struct Scan {
+    sites: Vec<Site>,
+    skipped: Vec<String>,
+}
+
+fn candidate(method: &Method<'_>) -> bool {
+    method.name.starts_with("Is") && method.name.ends_with("Supported")
+}
+
+fn compatible(method: &Method<'_>) -> bool {
+    // MethodAttributes.Static，非 abstract/PInvoke，托管 IL、非 internalcall。
+    method.attributes & 0x2410 == 0x10
+        && method.impl_flags & 0x1007 == 0
+        && method.signature == STATIC_BOOL_STRING
+        && method.location.body_rva != 0
+}
+
+fn body(pe: &PeImage, method: &Method<'_>) -> Result<Range<usize>> {
+    ensure!(
+        compatible(method),
+        "需要 static bool (string) 类型的托管方法"
+    );
+    let rva = method.location.body_rva;
+    let start = pe.rva_to_offset(rva).context("方法位置无效")?;
+    let header = MethodHeader::parse(&pe.data, start)?;
+    ensure!(!header.more_sections, "存在异常处理或附加段");
+    ensure!(
+        header.max_stack >= 1 && header.code.len() >= 2,
+        "方法体过短"
+    );
+    ensure!(
+        pe.rva_range(rva, header.code.end - start).is_some(),
+        "方法体跨越节边界"
+    );
+    ensure!(pe.data[header.code.end - 1] == 0x2a, "方法结尾不符合预期");
+    Ok(header.code)
+}
+
+fn scan(pe: &PeImage) -> Result<Scan> {
+    let cli = pe.cli_header()?;
+    ensure!(cli[16] & 1 != 0, "不是纯 IL 程序集");
+    ensure!(cli[64..72] == [0; 8], "不支持 ReadyToRun 或预编译程序集");
+    let mut class = dotnet::methods(pe, TYPE_NAME)?;
+    // 编译器可能复用方法体，不能连带修改同一地址上的无关方法。
+    for method in &class.methods {
+        if !candidate(method) || !compatible(method) {
+            class.other_rvas.insert(method.location.body_rva);
+        }
+    }
+
+    let mut sites = Vec::new();
+    let mut skipped = Vec::new();
+    for method in class.methods.iter().filter(|m| candidate(m)) {
+        let code = match body(pe, method) {
+            Ok(code) => code,
+            Err(error) => {
+                skipped.push(format!("{}（{error}）", method.name));
+                continue;
+            }
+        };
+        if class.other_rvas.contains(&method.location.body_rva) {
+            skipped.push(format!("{}（与非目标方法共用方法体）", method.name));
+            continue;
+        }
+        let il = &pe.data[code.clone()];
+        let applied = il.ends_with(&RETURN_TRUE) && il[..il.len() - 2].iter().all(|&b| b == 0);
+        sites.push(Site {
+            name: method.name.into(),
+            code,
+            applied,
+        });
+    }
+    sites.sort_by_key(|s| s.code.start);
+    for pair in sites.windows(2) {
+        ensure!(
+            pair[0].code.end <= pair[1].code.start || pair[0].code == pair[1].code,
+            "目标方法体范围异常重叠，已中止"
+        );
+    }
+    Ok(Scan { sites, skipped })
+}
+
+fn transform(bytes: &mut Vec<u8>) -> Result<Report> {
+    let mut pe = PeImage::parse_managed(std::mem::take(bytes))?;
+    let Scan { sites, skipped } = scan(&pe)?;
+    ensure!(
+        !sites.is_empty(),
+        "未找到可用的 {TYPE_NAME} 机型判断方法。{}",
+        skipped.join("、")
+    );
+    let mut changed = Vec::new();
+    for site in sites.into_iter().filter(|s| !s.applied) {
+        let il = &mut pe.data[site.code];
+        // 保留原长度、方法头和元数据，返回指令必须位于最后。
+        let tail = il.len() - 2;
+        il[..tail].fill(0);
+        il[tail..].copy_from_slice(&RETURN_TRUE);
+        changed.push(site.name);
+    }
+    *bytes = pe.data;
+    let outcome = if changed.is_empty() {
+        PatchOutcome::AlreadyPatched
+    } else {
+        PatchOutcome::Patched
+    };
+    Ok(Report {
+        outcome,
+        changed,
+        skipped,
+    })
+}
+
+pub fn current_state(path: &Path) -> Result<Status> {
+    let empty = |state, skipped| Status {
+        state,
+        eligible: 0,
+        applied: 0,
+        skipped,
+    };
+    if !path.try_exists()? {
+        let state = if install::backup_path(path).try_exists()? {
+            PatchState::NeedsRecovery
+        } else {
+            PatchState::Missing
+        };
+        return Ok(empty(state, Vec::new()));
+    }
+    let mut file = FileChange::read(path)?;
+    let pe = match PeImage::parse_managed(std::mem::take(&mut file.after)) {
+        Ok(pe) => pe,
+        Err(e) => return Ok(empty(PatchState::Incompatible, vec![e.to_string()])),
+    };
+    let Scan { sites, skipped } = match scan(&pe) {
+        Ok(scan) => scan,
+        Err(e) => return Ok(empty(PatchState::Incompatible, vec![e.to_string()])),
+    };
+    let eligible = sites.len();
+    let applied = sites.iter().filter(|s| s.applied).count();
+    let state = if file.validate_backup(transform).is_err() {
+        PatchState::External
+    } else if eligible == 0 {
+        PatchState::Incompatible
+    } else if applied == 0 {
+        PatchState::Original
+    } else if applied < eligible {
+        PatchState::Partial
+    } else if file.backup().is_none_or(|b| b == pe.data) {
+        PatchState::NeedsRecovery
+    } else {
+        PatchState::Applied
+    };
+    Ok(Status {
+        state,
+        eligible,
+        applied,
+        skipped,
+    })
+}
+
+pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<Report>> {
+    let mut file = FileChange::read(path)?;
+    file.validate_backup(transform)?;
+    let report = transform(&mut file.after)?;
+    Ok(FilePlan::new([file], report))
+}
+
+pub fn apply(path: &Path) -> Result<Report> {
+    plan_apply(path)?.commit()
+}
+
+pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
+    let mut file = FileChange::read(path)?;
+    file.validate_backup(transform)?;
+    file.restore()?;
+    let mut probe = file.after.clone();
+    ensure!(
+        transform(&mut probe)?.outcome == PatchOutcome::Patched,
+        "备份已经是补丁状态，无法恢复原版"
+    );
+    Ok(FilePlan::new([file], ()))
+}
+
+pub fn revert(path: &Path) -> Result<()> {
+    plan_revert(path)?.commit()
+}

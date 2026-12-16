@@ -13,6 +13,7 @@
 pub mod ai;
 pub mod audio;
 pub mod camera;
+pub mod control_center;
 pub mod device;
 pub mod hotkey;
 pub mod locale;

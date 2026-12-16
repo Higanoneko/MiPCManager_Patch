@@ -1,5 +1,7 @@
 //! 小米电脑管家安装目录定位、版本目录解析、进程关闭与文件备份/还原。
 
+mod manager;
+pub use manager::{is_manager_60, manager_version_dir};
 pub mod pc_manager_installer;
 pub mod xiaoai_installer;
 
@@ -25,7 +27,9 @@ pub const MISMART_SHARE_MIN_VERSION: (u64, u64) = (6, 0);
 
 /// 探测安装根目录。
 pub fn find_install_root() -> Option<PathBuf> {
-    find_product_root(DEFAULT_INSTALL_ROOT, "XiaomiPCManager")
+    manager::registered_version()
+        .and_then(|dir| dir.parent().map(Path::to_owned))
+        .or_else(|| find_product_root(DEFAULT_INSTALL_ROOT, "XiaomiPCManager"))
 }
 
 /// 探测小米互联 / 互联互通安装根目录（新版 HyperConnect 2.0 优先，旧版 PcContinuity 兜底）。

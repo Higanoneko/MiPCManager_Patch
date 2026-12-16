@@ -67,6 +67,7 @@ impl Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PatchRow {
     Locale,
+    ControlCenter,
     Camera,
     Hotkey,
     Audio,
@@ -85,6 +86,9 @@ impl PatchRow {
             PatchRow::Device,
             PatchRow::Xiaoai,
         ];
+        if ops::control_center_available() {
+            rows.insert(1, PatchRow::ControlCenter);
+        }
         if !ops::camera_hook_available() {
             rows.retain(|row| *row != PatchRow::Camera);
         }
@@ -94,6 +98,7 @@ impl PatchRow {
     fn label(&self, lang: Lang) -> &'static str {
         match self {
             PatchRow::Locale => i18n::tr("patch.locale.detail", lang),
+            PatchRow::ControlCenter => i18n::tr("patch.control.detail", lang),
             PatchRow::Camera => i18n::tr("patch.camera.detail", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.detail", lang),
             PatchRow::Audio => i18n::tr("patch.audio.detail", lang),
@@ -105,6 +110,7 @@ impl PatchRow {
     fn desc(&self, lang: Lang) -> &'static str {
         match self {
             PatchRow::Locale => i18n::tr("patch.locale.desc", lang),
+            PatchRow::ControlCenter => i18n::tr("patch.control.desc", lang),
             PatchRow::Camera => i18n::tr("patch.camera.desc", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.desc", lang),
             PatchRow::Audio => i18n::tr("patch.audio.desc", lang),
@@ -140,6 +146,22 @@ impl PatchRow {
                 spawn_op(tx.clone(), label, lang, || {
                     ops::revert_locale(None, true, false)
                 });
+            }
+            (PatchRow::ControlCenter, 0) => {
+                spawn_op(
+                    tx.clone(),
+                    i18n::tr("op.control.apply", lang).into(),
+                    lang,
+                    || ops::apply_control_center(None, false),
+                );
+            }
+            (PatchRow::ControlCenter, 1) => {
+                spawn_op(
+                    tx.clone(),
+                    i18n::tr("op.control.revert", lang).into(),
+                    lang,
+                    || ops::revert_control_center(None, false),
+                );
             }
             (PatchRow::Camera, 0) => {
                 let label = i18n::tr("tui.op.camera.apply", lang).to_string();
@@ -238,6 +260,7 @@ pub struct App {
     tx: Sender<LogMessage>,
 
     tab: Tab,
+    rows: Vec<PatchRow>,
     patch_idx: usize,
     patch_btn_idx: usize,
     uninstall_idx: usize,
@@ -263,6 +286,7 @@ impl App {
             lang,
             tx,
             tab: Tab::Patches,
+            rows: Vec::new(),
             patch_idx: 0,
             patch_btn_idx: 0,
             uninstall_idx: 0,
@@ -315,6 +339,9 @@ impl App {
 
     // ── Keyboard ───────────────────────────────────────────────
     fn handle_key(&mut self, code: KeyCode) -> bool {
+        if self.op_running {
+            return true;
+        }
         if self.input_mode.is_some() {
             return self.handle_input_key(code);
         }
@@ -339,10 +366,6 @@ impl App {
                 return true;
             }
             _ => {}
-        }
-
-        if self.op_running {
-            return true;
         }
 
         match self.tab {
@@ -395,6 +418,8 @@ impl App {
                     && confirm.action_label == "uninstall_product"
                 {
                     let label = i18n::tr("tui.op.uninstall.product", self.lang).to_string();
+                    self.op_running = true;
+                    self.op_label = label.clone();
                     spawn_op(self.tx.clone(), label, self.lang, ops::uninstall_product);
                 }
             }
@@ -415,7 +440,7 @@ impl App {
                 }
             }
             KeyCode::Down => {
-                if self.patch_idx < PatchRow::all().len() - 1 {
+                if self.patch_idx < self.rows.len() - 1 {
                     self.patch_idx += 1;
                     self.patch_btn_idx = 0;
                 }
@@ -426,20 +451,22 @@ impl App {
                 }
             }
             KeyCode::Right => {
-                let patch = PatchRow::all()[self.patch_idx];
+                let patch = self.rows[self.patch_idx];
                 let max = patch.btn_labels(self.lang).len().saturating_sub(1);
                 if self.patch_btn_idx < max {
                     self.patch_btn_idx += 1;
                 }
             }
             KeyCode::Enter => {
-                let patch = PatchRow::all()[self.patch_idx];
+                let patch = self.rows[self.patch_idx];
                 let tx = self.tx.clone();
+                self.op_running = true;
+                self.op_label = patch.label(self.lang).to_owned();
                 patch.btn_execute(self.patch_btn_idx, self, self.lang, &tx);
             }
             KeyCode::Char('m') | KeyCode::Char('M') => self.cycle_preset(),
             KeyCode::Char('c') | KeyCode::Char('C') => {
-                let patch = PatchRow::all()[self.patch_idx];
+                let patch = self.rows[self.patch_idx];
                 if matches!(patch, PatchRow::Device) {
                     self.input_mode = Some(InputMode {
                         target: patch,
@@ -466,6 +493,8 @@ impl App {
             KeyCode::Enter => match UninstallRow::all()[self.uninstall_idx] {
                 UninstallRow::Msix => {
                     let label = i18n::tr("tui.op.uninstall.msix", self.lang).to_string();
+                    self.op_running = true;
+                    self.op_label = label.clone();
                     spawn_op(self.tx.clone(), label, self.lang, || {
                         ops::uninstall_msix(false)
                     });
@@ -493,6 +522,8 @@ impl App {
     fn handle_install_key(&mut self, code: KeyCode) {
         if code == KeyCode::Enter {
             let label = i18n::tr("tui.op.xiaoai.install", self.lang).to_string();
+            self.op_running = true;
+            self.op_label = label.clone();
             spawn_op(self.tx.clone(), label, self.lang, ops::install_local_xiaoai);
         }
     }
@@ -527,7 +558,7 @@ impl App {
     }
 
     fn cycle_preset(&mut self) {
-        let patch = PatchRow::all()[self.patch_idx];
+        let patch = self.rows[self.patch_idx];
         let lang = self.lang;
         if patch == PatchRow::Device {
             self.custom_device_model = None;
@@ -544,6 +575,14 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
+        self.rows = PatchRow::all();
+        self.patch_idx = self.patch_idx.min(self.rows.len().saturating_sub(1));
+        self.patch_btn_idx = self.patch_btn_idx.min(
+            self.rows[self.patch_idx]
+                .btn_labels(self.lang)
+                .len()
+                .saturating_sub(1),
+        );
         self.status_lines = ops::status_lines();
         self.full_features = ops::full_features_available();
     }
@@ -698,13 +737,13 @@ impl App {
         let row_h = 4u16;
         let visible = inner.height as usize / row_h as usize;
 
-        let scroll = if PatchRow::all().len() > visible {
+        let scroll = if self.rows.len() > visible {
             self.patch_idx.saturating_sub(visible.saturating_sub(1))
         } else {
             0
         };
 
-        for (i, patch) in PatchRow::all().iter().enumerate().skip(scroll) {
+        for (i, patch) in self.rows.iter().enumerate().skip(scroll) {
             let row_y = inner.y + ((i - scroll) as u16 * row_h);
             if row_y + row_h > inner.y + inner.height {
                 break;

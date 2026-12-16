@@ -16,6 +16,13 @@ struct Cli {
 enum Command {
     /// 查看安装信息与补丁状态
     Status,
+    /// 显示第三方代码来源及许可
+    Licenses,
+    /// 6.0 控制中心机型适配（XiaomiPCManager.dll）
+    ControlCenter {
+        #[command(subcommand)]
+        action: PatchAction,
+    },
     /// 地区伪装（micont_rtm.dll）
     Locale {
         #[command(subcommand)]
@@ -70,6 +77,11 @@ enum Command {
 
 #[derive(Subcommand, Clone)]
 enum PatchAction {
+    /// 只检查兼容性和补丁状态
+    Status {
+        #[arg(long)]
+        dll: Option<PathBuf>,
+    },
     /// 应用补丁
     Apply {
         /// 指定目标 DLL 路径（默认自动探测安装目录）
@@ -207,7 +219,23 @@ impl From<ModeArg> for ops::BroadcastMode {
 
 fn main() {
     let cli = Cli::parse();
-    if !matches!(cli.command, Some(Command::Status)) {
+    if !matches!(
+        cli.command,
+        Some(
+            Command::Status
+                | Command::Licenses
+                | Command::ControlCenter {
+                    action: PatchAction::Status { .. }
+                }
+                | Command::Camera {
+                    action: PatchAction::Status { .. }
+                }
+                | Command::Locale {
+                    action: PatchAction::Status { .. },
+                    ..
+                }
+        )
+    ) {
         elevate::ensure_elevated();
     }
     let lang = i18n::detect_lang();
@@ -236,11 +264,27 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
             print_log(ops::status_lines());
             Ok(())
         }
+        Command::Licenses => {
+            println!("{}", ops::THIRD_PARTY_NOTICES);
+            Ok(())
+        }
+        Command::ControlCenter { action } => {
+            print_log(match action {
+                PatchAction::Status { dll } => ops::control_center_status(dll)?,
+                PatchAction::Apply { dll, no_kill } => ops::apply_control_center(dll, no_kill)?,
+                PatchAction::Revert { dll, no_kill } => ops::revert_control_center(dll, no_kill)?,
+            });
+            Ok(())
+        }
         Command::Locale {
             action,
             region,
             no_registry,
         } => match action {
+            PatchAction::Status { dll } => {
+                print_log(ops::locale_status(dll)?);
+                Ok(())
+            }
             PatchAction::Apply { dll, no_kill } => {
                 print_log(ops::apply_locale(dll, &region, !no_registry, no_kill)?);
                 Ok(())
@@ -251,6 +295,10 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
             }
         },
         Command::Camera { action } => match action {
+            PatchAction::Status { dll } => {
+                print_log(ops::camera_status(dll)?);
+                Ok(())
+            }
             PatchAction::Apply { dll, no_kill } => {
                 print_log(ops::apply_camera(dll, no_kill)?);
                 Ok(())

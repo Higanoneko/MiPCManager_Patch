@@ -29,6 +29,7 @@ export component AppWindow inherits Window {
     in-out property <length> log-viewport-y: 0px;
     in-out property <bool> downloading: false;
     in-out property <bool> xiaoai-busy: false;
+    in-out property <bool> control-center-supported: false;
     in-out property <bool> camera-supported: true;
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
@@ -46,6 +47,9 @@ export component AppWindow inherits Window {
     pure callback tr(string) -> string;
 
     callback refresh();
+    callback licenses();
+    callback apply-control-center();
+    callback revert-control-center();
     callback apply-locale();
     callback revert-locale();
     callback apply-device(string);
@@ -87,6 +91,12 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 alignment: end;
                 spacing: 6px;
+                Button {
+                    height: 30px;
+                    width: 80px;
+                    text: root.tr("btn.licenses");
+                    clicked => { root.licenses(); }
+                }
                 Button {
                     height: 30px;
                     width: 80px;
@@ -261,6 +271,37 @@ export component AppWindow inherits Window {
                                         text: root.tr("btn.revert");
                                         enabled: root.full-features;
                                         clicked => { root.revert-device(); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                visible: root.control-center-supported;
+                                Text {
+                                    text: root.tr("patch.control");
+                                    vertical-alignment: center;
+                                    min-width: 90px;
+                                    font-size: 16px;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        primary: true;
+                                        text: root.tr("btn.apply");
+                                        enabled: root.full-features;
+                                        clicked => { root.apply-control-center(); }
+                                    }
+
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        text: root.tr("btn.revert");
+                                        enabled: root.full-features;
+                                        clicked => { root.revert-control-center(); }
                                     }
                                 }
                             }

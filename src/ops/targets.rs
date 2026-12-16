@@ -26,7 +26,12 @@ pub fn resolve_locale_dll_from_roots(
 ) -> Result<PathBuf> {
     let mut errors = Vec::new();
     for root in [manager_root, continuity_root].into_iter().flatten() {
-        match install::latest_version_dir(root) {
+        let version = if Some(root) == manager_root {
+            install::manager_version_dir(root)
+        } else {
+            install::latest_version_dir(root)
+        };
+        match version {
             Ok(version) => {
                 // 6.0 起组件位于 <版本目录>\MiSmartShare；
                 // HyperConnect 2.0 的 DLL 位于 resources\native-interconnect\win32。
@@ -81,7 +86,7 @@ pub fn resolve_full_version_dir_from_roots(
     continuity_root: Option<&Path>,
 ) -> Result<PathBuf> {
     if let Some(root) = manager_root {
-        return install::latest_version_dir(root);
+        return install::manager_version_dir(root);
     }
     if continuity_root.is_some() {
         bail!(

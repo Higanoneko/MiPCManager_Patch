@@ -50,6 +50,7 @@ fn refresh(app: &AppWindow) {
     let full = ops::full_features_available();
     app.set_full_features(full);
     app.set_xiaoai_available(ops::xiaoai_available());
+    app.set_control_center_supported(ops::control_center_available());
     app.set_camera_supported(ops::camera_hook_available());
     let status = ops::status_lines().join("\n");
     app.set_status_text(status.into());
@@ -146,6 +147,36 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             let app = app_weak.unwrap();
             run_patch(&app, i18n::tr("gui.op.device.revert", lang), || {
                 ops::revert_device(None, false)
+            });
+        }
+    });
+
+    app.on_licenses({
+        let app_weak = app_weak.clone();
+        move || {
+            let app = app_weak.unwrap();
+            let current = app.get_log_text();
+            app.set_log_text(format!("{current}\n{}\n", ops::THIRD_PARTY_NOTICES).into());
+            app.set_log_viewport_y(-100000.0);
+        }
+    });
+
+    app.on_apply_control_center({
+        let app_weak = app_weak.clone();
+        move || {
+            let app = app_weak.unwrap();
+            run_patch(&app, i18n::tr("op.control.apply", lang), || {
+                ops::apply_control_center(None, false)
+            });
+        }
+    });
+
+    app.on_revert_control_center({
+        let app_weak = app_weak.clone();
+        move || {
+            let app = app_weak.unwrap();
+            run_patch(&app, i18n::tr("op.control.revert", lang), || {
+                ops::revert_control_center(None, false)
             });
         }
     });

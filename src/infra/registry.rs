@@ -6,6 +6,7 @@ use anyhow::Result;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Hive {
     CurrentUser,
+    Machine,
 }
 
 #[cfg(all(windows, not(test)))]
@@ -17,6 +18,7 @@ mod backend {
     fn root(hive: Hive) -> RegKey {
         match hive {
             Hive::CurrentUser => RegKey::predef(HKEY_CURRENT_USER),
+            Hive::Machine => RegKey::predef(HKEY_LOCAL_MACHINE),
         }
     }
 
@@ -62,6 +64,10 @@ mod backend {
     pub(super) fn write(_: Hive, _: &str, _: &str, _: Option<&str>) -> Result<()> {
         anyhow::bail!("注册表写入仅支持 Windows")
     }
+}
+
+pub(crate) fn machine_string(key: &str, name: &str) -> Result<Option<String>> {
+    backend::read(Hive::Machine, key, name)
 }
 
 pub fn set_hkcu_string(key: &str, name: &str, value: &str) -> Result<()> {

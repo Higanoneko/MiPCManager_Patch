@@ -1,10 +1,12 @@
 //! 三端共用入口。解析路径和构建计划均只读，之后由 PatchOp 管理副作用。
 
+mod control_center;
 mod execution;
 mod product;
 mod status;
 mod targets;
 
+pub use control_center::*;
 pub use execution::{PatchOp, run_patch};
 pub use product::*;
 pub use status::*;
@@ -17,6 +19,32 @@ use crate::{
 use anyhow::{Result, bail};
 pub use audio::BroadcastMode;
 use std::path::{Path, PathBuf};
+
+pub const THIRD_PARTY_NOTICES: &str = include_str!("../THIRD_PARTY_NOTICES.md");
+
+pub fn camera_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
+    ensure_camera_hook_supported(dll.as_deref())?;
+    let path = resolve_full_feature_dll(dll, camera::TARGET_DLL)?;
+    Ok(vec![format!(
+        "{}：{}",
+        path.display(),
+        camera::current_state(&path)?.label()
+    )])
+}
+
+pub fn locale_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
+    let path = resolve_locale_dll(dll)?;
+    let plan = locale::plan_apply(&path)?;
+    Ok(vec![format!(
+        "{}：{}",
+        path.display(),
+        if plan.changed() {
+            "未应用"
+        } else {
+            "已应用"
+        }
+    )])
+}
 
 /// 各功能在打补丁前需要关闭的进程（不含扩展名）。补丁后由用户手动重新打开。
 pub const PROC_LOCALE: &[&str] = &["micont_service"];
@@ -96,7 +124,7 @@ fn revert_log(name: &str, path: &Path) -> Vec<String> {
 /// 摄像头弹窗 Hook 是否仍适用：6.0 及以上版本不再需要。
 pub fn camera_hook_available() -> bool {
     install::find_install_root()
-        .and_then(|root| install::latest_version_dir(&root).ok())
+        .and_then(|root| install::manager_version_dir(&root).ok())
         .is_none_or(|version| !install::is_v6_or_newer(&version))
 }
 

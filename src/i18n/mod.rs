@@ -104,6 +104,12 @@ tr_table!(tr_zh, {
 
     // ── 补丁标签 ──
     "patch.locale" => "地区伪装",
+    "patch.control" => "控制中心",
+    "patch.control.detail" => "控制中心机型适配 (XiaomiPCManager.dll)",
+    "patch.control.desc" => "适配字幕转录、AI 降噪等入口，实际功能取决于硬件和驱动",
+    "op.control.apply" => "控制中心机型适配 · 应用",
+    "op.control.revert" => "控制中心机型适配 · 还原",
+    "btn.licenses" => "第三方许可",
     "patch.camera" => "摄像头弹窗",
     "patch.hotkey" => "鼠标快捷键",
     "patch.audio" => "音频流转",
@@ -378,6 +384,12 @@ tr_table!(tr_en, {
 
     // ── 补丁标签 ──
     "patch.locale" => "Locale Spoof",
+    "patch.control" => "Control Center",
+    "patch.control.detail" => "Control Center compatibility (XiaomiPCManager.dll)",
+    "patch.control.desc" => "Enable supported caption and AI audio controls. Hardware and drivers still matter.",
+    "op.control.apply" => "Control Center · Apply",
+    "op.control.revert" => "Control Center · Revert",
+    "btn.licenses" => "Licenses",
     "patch.camera" => "Camera Toast",
     "patch.hotkey" => "Mouse Hotkeys",
     "patch.audio" => "Audio Stream",
