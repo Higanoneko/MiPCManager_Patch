@@ -1,9 +1,15 @@
-//! 控制中心仅作用于完整版管家的版本根目录，不能使用 MiSmartShare 的组件定位规则。
+//! 管家 6.0 的功能解锁。DLL 固定在版本目录，设置脚本复用鼠标快捷键的选址规则。
 
 use super::{
-    PatchOp, ensure_full_feature_path_supported, file_log, resolve_full_version_dir, revert_log,
+    PatchOp, ensure_full_feature_path_supported, hotkey_file_for_version, resolve_full_version_dir,
 };
-use crate::{install, patches::control_center};
+use crate::{
+    install,
+    patches::{
+        PatchOutcome,
+        control_center::{self, DllUpdate, Report, Status},
+    },
+};
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 
@@ -38,7 +44,14 @@ fn target(explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// 名称仅用于展示。是否可修改仍由补丁层的签名和方法体检查决定。
+/// 显式传入独立 DLL 时，不触碰工作目录中正好同名的其它脚本。
+fn settings_path(path: &Path) -> Option<PathBuf> {
+    path.parent()
+        .filter(|d| install::is_manager_60(d))
+        .and_then(hotkey_file_for_version)
+}
+
+/// 名称仅用于展示。是否可修改由补丁层检查文件结构和实际调用条件。
 fn check_name(method: &str) -> &str {
     match method {
         "IsPortraitCenterSupported" => "人像居中",
@@ -48,16 +61,33 @@ fn check_name(method: &str) -> &str {
         "IsSubtitleTranscriptionSupported" => "字幕转录",
         "IsNfcShareSupported" => "NFC 分享",
         "IsTouchpadInstallationGuideSupported" => "触控板安装引导",
+        "RemoteFileManager" => "文件服务",
+        "MeetingAssistant" => "会议助手（智能跟踪降噪、会议宽带保护）",
+        "AnomalyRepair" => "异常修复（应用异常监控和修复、异常重启环境恢复）",
+        "DiskSpaceReminder" => "磁盘空间不足提醒",
+        "Touchpad" => "触控板设置和轻触点击",
+        "XiaomiNetworkModule" => "小米网络模组（需检测到模组）",
+        "AiBrightness" => "AI 屏幕亮度（保留硬件探测）",
+        "ScreenTouch" => "屏幕触控（需触摸输入）",
+        "OsdNumLock" => "OSD 数字锁定键通知（NumLock）",
         _ => method,
     }
 }
 
-pub(super) fn describe_control_center(path: &Path, show_methods: bool) -> Result<Vec<String>> {
-    let status = control_center::current_state(path)?;
-    let mut summary = format!("  控制中心功能解锁：{}", status.state.label());
+fn skipped_line(reason: &str) -> String {
+    if let Some((key, detail)) = reason.split_once('（')
+        && check_name(key) != key
+    {
+        return format!("跳过：{}（{detail}", check_name(key));
+    }
+    format!("跳过：{reason}")
+}
+
+fn describe_checks(label: &str, unit: &str, status: Status, show_methods: bool) -> Vec<String> {
+    let mut summary = format!("  {label}：{}", status.state.label());
     if !status.checks.is_empty() {
         summary.push_str(&format!(
-            "（{}/{} 项）",
+            "（{}/{} {unit}）",
             status.applied(),
             status.checks.len()
         ));
@@ -76,7 +106,38 @@ pub(super) fn describe_control_center(path: &Path, show_methods: bool) -> Result
         }
         lines.push(line);
     }
-    lines.extend(status.skipped.into_iter().map(|s| format!("    跳过：{s}")));
+    lines.extend(
+        status
+            .skipped
+            .into_iter()
+            .map(|s| format!("    {}", skipped_line(&s))),
+    );
+    lines
+}
+
+pub(super) fn describe_control_center(path: &Path, show_methods: bool) -> Result<Vec<String>> {
+    let mut lines = describe_checks(
+        "控制中心功能解锁",
+        "项",
+        control_center::current_state(path)?,
+        show_methods,
+    );
+    if let Some(script) = settings_path(path) {
+        if show_methods {
+            lines.push(format!("设置页：{}", script.display()));
+        }
+        match control_center::settings::current_state(&script) {
+            Ok(status) => lines.extend(describe_checks(
+                "设置页功能入口",
+                "组",
+                status,
+                show_methods,
+            )),
+            Err(e) => lines.push(format!("  设置页读取失败：{e:#}")),
+        }
+    } else {
+        lines.push("  未找到对应版本的 main.js，仅处理控制中心。".into());
+    }
     Ok(lines)
 }
 
@@ -84,37 +145,67 @@ pub fn control_center_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
     let path = target(dll)?;
     let mut lines = vec![format!("目标：{}", path.display())];
     lines.extend(describe_control_center(&path, true)?);
+    lines.push("驱动和性能调节随设备显示。设置页计数只表示入口条件，实际开关由用户控制。".into());
     Ok(lines)
 }
 
 pub fn apply_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    let path = target(dll)?;
-    let plan = control_center::plan_apply(&path)?;
-    PatchOp::new(PROC_CONTROL_CENTER, no_kill).execute(plan, |report| {
-        let mut lines = file_log("控制中心功能解锁", &path, report.outcome);
-        if !report.changed.is_empty() {
-            lines.push(format!(
-                "已更新 {} 项：{}",
-                report.changed.len(),
-                report
-                    .changed
-                    .iter()
-                    .map(|method| check_name(method))
-                    .collect::<Vec<_>>()
-                    .join("、")
-            ));
-        } else if !install::backup_path(&path).is_file() {
-            lines.push("未找到本工具的原始备份，请用原工具还原或修复安装。".into());
-        }
-        lines.extend(report.skipped.iter().map(|s| format!("跳过：{s}")));
-        lines.push("保留真实机型。字幕转录、AI 降噪等功能仍需硬件和驱动支持。".into());
-        Ok(lines)
-    })
+    update_features(target(dll)?, no_kill, true)
 }
 
 pub fn revert_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    let path = target(dll)?;
-    PatchOp::new(PROC_CONTROL_CENTER, no_kill).execute(control_center::plan_revert(&path)?, |_| {
-        Ok(revert_log("控制中心功能解锁", &path))
+    update_features(target(dll)?, no_kill, false)
+}
+
+fn report_lines(label: &str, unit: &str, path: &Path, report: &Report, apply: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if report.outcome == PatchOutcome::AlreadyPatched {
+        lines.push(format!("• {label}无需写入：{}", path.display()));
+    } else {
+        let action = if apply { "已应用" } else { "已还原" };
+        let names = report
+            .changed
+            .iter()
+            .map(|key| check_name(key))
+            .collect::<Vec<_>>();
+        lines.push(format!("✓ {label}{action}：{}", path.display()));
+        lines.push(format!("  {} {unit}：{}", names.len(), names.join("、")));
+    }
+    lines.extend(report.skipped.iter().map(|s| skipped_line(s)));
+    lines
+}
+
+fn update_features(path: PathBuf, no_kill: bool, apply: bool) -> Result<Vec<String>> {
+    let script = settings_path(&path);
+    let plan = control_center::plan_features(&path, script.as_deref(), apply)?;
+    let changed = plan.changed();
+    PatchOp::new(PROC_CONTROL_CENTER, no_kill).execute(plan, |update| {
+        let mut lines = match &update.dll {
+            DllUpdate::Apply(report) => {
+                let mut lines = report_lines("控制中心功能解锁", "项", &path, report, true);
+                if !install::backup_path(&path).is_file() {
+                    lines.push("未找到控制中心原始备份，请用原工具还原或修复安装。".into());
+                }
+                lines
+            }
+            DllUpdate::Revert => vec![format!("✓ 已还原控制中心功能解锁：{}", path.display())],
+            DllUpdate::KeepUnmanaged => {
+                vec!["控制中心原始备份缺失，保留 DLL，仅还原设置页。".into()]
+            }
+        };
+        if let (Some(script), Some(report)) = (&script, &update.settings) {
+            lines.extend(report_lines("设置页功能入口", "组", script, report, apply));
+        } else {
+            lines.push("未找到对应版本的 main.js，仅处理控制中心。".into());
+        }
+        if apply {
+            lines.push(
+                "保留真实机型，驱动和性能调节随设备显示。功能仍需对应硬件和服务支持，文件服务等开关由你自行设置。".into(),
+            );
+        }
+        if changed {
+            lines.push(super::RESTART_HINT.into());
+        }
+        Ok(lines)
     })
 }

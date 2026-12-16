@@ -11,6 +11,17 @@ namespace Demo {
 #if EXTRA_CONTROL
         public static bool IsControlCenterSmartTrackSupported(string model) { return model == "G"; }
 #endif
+#if DEVICE_CONTROLS
+        public static bool IsDriverScanSupported(string model) { return model == "H"; }
+        public static bool IsDriverManagementSupported(string model) { return model == "I"; }
+        public static bool IsBiosUpdateSupported(string model) { return model == "J"; }
+        public static bool IsBatteryPerformanceSupported(string model) { return model == "K"; }
+        public static bool IsPerformanceModeSupported(string model) { return model == "L"; }
+        public static bool IsSceneSmartPowerSavingSupported(string model) { return model == "M"; }
+        public static bool IsTurboEngineSupported(string model) { return model == "N"; }
+        public static bool IsLowBatteryReminderSupported(string model) { return model == "O"; }
+        public static bool IsPowerNotificationSupported(string model) { return model == "P"; }
+#endif
         public static bool IsUnknownSupported(int value) { return value > 3; }
         public bool IsInstanceSupported(string model) { return model == "instance"; }
         public static bool IsGuardedSupported(string model) {

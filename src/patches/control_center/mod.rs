@@ -1,5 +1,7 @@
 //! 小米电脑管家 6.0 控制中心功能解锁。使用项目共用的 .NET 元数据读取器和文件事务。
-//! 仅操作本地安装目录的 XiaomiPCManager.dll，不更改 BIOS、设备代号或驱动。
+//! 文件 API 只处理指定 DLL。三端通过同一事务组合 DLL 和本版本设置页。
+
+pub(crate) mod settings;
 
 use super::{PatchOutcome, PatchState};
 use crate::{
@@ -58,6 +60,30 @@ fn candidate(method: &Method<'_>) -> bool {
     method.name.starts_with("Is") && method.name.ends_with("Supported")
 }
 
+// 某些构建可能把设置页条件移入 DLL。只排除明确的驱动、固件更新或性能调节项，
+// 不按 Power / Battery 等片段过滤，避免影响电量提醒之类的普通功能。
+fn follows_device(name: &str) -> bool {
+    matches!(
+        name,
+        "IsDriverSupported"
+            | "IsDriverScanSupported"
+            | "IsDriverManageSupported"
+            | "IsDriverManagementSupported"
+            | "IsDriverInstallationSupported"
+            | "IsDriverUpdateSupported"
+            | "IsFirmwareUpdateSupported"
+            | "IsBIOSUpdateSupported"
+            | "IsBiosUpdateSupported"
+            | "IsBatteryPerformanceSupported"
+            | "IsPerformanceModeSupported"
+            | "IsPerformanceTuningSupported"
+            | "IsPerformanceAdjustmentSupported"
+            | "IsPowerModeSupported"
+            | "IsSceneSmartPowerSavingSupported"
+            | "IsTurboEngineSupported"
+    )
+}
+
 fn compatible(method: &Method<'_>) -> bool {
     // MethodAttributes.Static，非 abstract/PInvoke，托管 IL、非 internalcall。
     method.attributes & 0x2410 == 0x10
@@ -94,7 +120,7 @@ fn scan(pe: &PeImage) -> Result<Scan> {
     let mut class = dotnet::methods(pe, TYPE_NAME)?;
     // 编译器可能复用方法体，不能连带修改同一地址上的无关方法。
     for method in &class.methods {
-        if !candidate(method) || !compatible(method) {
+        if !candidate(method) || follows_device(method.name) || !compatible(method) {
             class.other_rvas.insert(method.location.body_rva);
         }
     }
@@ -102,6 +128,10 @@ fn scan(pe: &PeImage) -> Result<Scan> {
     let mut sites = Vec::new();
     let mut skipped = Vec::new();
     for method in class.methods.iter().filter(|m| candidate(m)) {
+        if follows_device(method.name) {
+            skipped.push(format!("{}（随设备显示）", method.name));
+            continue;
+        }
         let code = match body(pe, method) {
             Ok(code) => code,
             Err(error) => {
@@ -246,4 +276,45 @@ pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
 
 pub fn revert(path: &Path) -> Result<()> {
     plan_revert(path)?.commit()
+}
+
+pub(crate) enum DllUpdate {
+    Apply(Report),
+    Revert,
+    KeepUnmanaged,
+}
+
+pub(crate) struct FeatureUpdate {
+    pub dll: DllUpdate,
+    pub settings: Option<Report>,
+}
+
+/// 两个文件在关进程前完成预检，再交给同一事务。非本工具管理的原件不能补建为备份。
+pub(crate) fn plan_features(
+    path: &Path,
+    script: Option<&Path>,
+    apply: bool,
+) -> Result<FilePlan<FeatureUpdate>> {
+    let mut files = Vec::new();
+    let settings = if let Some(script) = script {
+        let (file, report) = settings::prepare(script, apply).context("设置页预检失败")?;
+        files.extend(file);
+        Some(report)
+    } else {
+        None
+    };
+    let dll = if apply {
+        let (file, report) = apply_dll(path)?;
+        if report.outcome == PatchOutcome::Patched || file.before.has_distinct_backup() {
+            files.insert(0, file);
+        }
+        DllUpdate::Apply(report)
+    } else if !files.is_empty() && !install::backup_path(path).try_exists()? {
+        // DLL 在本次应用前已由外部工具修改时，只还原本工具已验证的设置页变更。
+        DllUpdate::KeepUnmanaged
+    } else {
+        files.insert(0, revert_dll(path)?);
+        DllUpdate::Revert
+    };
+    Ok(FilePlan::new(files, FeatureUpdate { dll, settings }))
 }
