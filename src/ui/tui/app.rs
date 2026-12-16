@@ -12,7 +12,7 @@ use ratatui::{
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
-use crate::{
+use mipcmanager_patch::{
     devicelist,
     i18n::{self, Lang},
     ops::{self, BroadcastMode},
@@ -77,26 +77,24 @@ enum PatchRow {
 }
 
 impl PatchRow {
-    /// 6.0 及以上版本不再需要摄像头弹窗补丁，自动从菜单移除。
-    fn all() -> Vec<PatchRow> {
-        let mut rows = vec![
-            PatchRow::Locale,
-            PatchRow::Camera,
-            PatchRow::Hotkey,
-            PatchRow::Audio,
-            PatchRow::Xiaoai,
-        ];
-        let (legacy, restore) = ops::legacy_device_options();
-        if legacy {
-            rows.insert(rows.len() - 1, PatchRow::Device);
-        } else if restore {
-            rows.insert(rows.len() - 1, PatchRow::LegacyRestore);
+    fn available(features: ops::Features) -> Vec<PatchRow> {
+        let mut rows = vec![Self::Locale];
+        if features.control_center {
+            rows.push(Self::ControlCenter);
         }
-        if ops::control_center_available() {
-            rows.insert(1, PatchRow::ControlCenter);
+        if features.camera {
+            rows.push(Self::Camera);
         }
-        if !ops::camera_hook_available() {
-            rows.retain(|row| *row != PatchRow::Camera);
+        if features.manager {
+            rows.extend([Self::Hotkey, Self::Audio]);
+        }
+        match features.device {
+            ops::DeviceSupport::Legacy => rows.push(Self::Device),
+            ops::DeviceSupport::RestoreOnly => rows.push(Self::LegacyRestore),
+            ops::DeviceSupport::Unavailable => {}
+        }
+        if features.xiaoai {
+            rows.push(Self::Xiaoai);
         }
         rows
     }
@@ -604,7 +602,8 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
-        self.rows = PatchRow::all();
+        let status = ops::installation_status();
+        self.rows = PatchRow::available(status.features);
         self.patch_idx = self.patch_idx.min(self.rows.len().saturating_sub(1));
         self.patch_btn_idx = self.patch_btn_idx.min(
             self.rows[self.patch_idx]
@@ -612,8 +611,8 @@ impl App {
                 .len()
                 .saturating_sub(1),
         );
-        self.status_lines = ops::status_lines();
-        self.full_features = ops::full_features_available();
+        self.status_lines = status.lines;
+        self.full_features = status.features.manager;
     }
 
     fn drain_log(&mut self, rx: &Receiver<LogMessage>) {
@@ -973,6 +972,31 @@ where
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn only_legacy_managers_show_the_model_selector() {
+        for support in [
+            ops::DeviceSupport::Unavailable,
+            ops::DeviceSupport::Legacy,
+            ops::DeviceSupport::RestoreOnly,
+        ] {
+            let legacy = support == ops::DeviceSupport::Legacy;
+            let rows = PatchRow::available(ops::Features {
+                manager: true,
+                device: support,
+                control_center: !legacy,
+                camera: legacy,
+                ..Default::default()
+            });
+            assert_eq!(rows.contains(&PatchRow::Device), legacy);
+            assert_eq!(
+                rows.contains(&PatchRow::LegacyRestore),
+                support == ops::DeviceSupport::RestoreOnly
+            );
+            assert_eq!(rows.contains(&PatchRow::Camera), legacy);
+            assert_eq!(rows.contains(&PatchRow::ControlCenter), !legacy);
+        }
+    }
 
     #[test]
     fn input_region_uses_same_validation_as_cli() {

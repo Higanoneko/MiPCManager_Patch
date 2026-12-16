@@ -1,5 +1,7 @@
 //! 小米电脑管家 / 小米互联 功能增强补丁工具（命令行前端）。
 
+mod ui;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use mipcmanager_patch::{devicelist, elevate, i18n, ops};
@@ -242,7 +244,7 @@ fn main() {
     let result = match cli.command {
         Some(cmd) => run(cmd, lang),
         #[cfg(feature = "cli")]
-        None => mipcmanager_patch::ui::tui::run(),
+        None => ui::tui::run(),
         #[cfg(not(feature = "cli"))]
         None => {
             eprintln!("TUI 未编译（需启用 cli feature），请使用子命令: status / install / ...");

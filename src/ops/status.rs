@@ -14,15 +14,6 @@ pub fn full_features_available() -> bool {
     install::find_install_root().is_some()
 }
 
-/// 只在旧版管家上提供机型选择。6.0 若残留本工具的旧代理，仅提供还原。
-pub fn legacy_device_options() -> (bool, bool) {
-    let Ok(dir) = super::resolve_full_version_dir() else {
-        return (false, false);
-    };
-    let supported = device::supported(&dir);
-    (supported, !supported && device::proxy_is_current(&dir))
-}
-
 /// 是否探测到任一版本的超级小爱。
 pub fn xiaoai_available() -> bool {
     install::find_xiaoai_root()
@@ -32,21 +23,71 @@ pub fn xiaoai_available() -> bool {
 
 // ===================== 状态汇总 =====================
 
-/// 生成与 CLI `status` 一致的状态文本行。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceSupport {
+    #[default]
+    Unavailable,
+    Legacy,
+    RestoreOnly,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Features {
+    pub manager: bool,
+    pub control_center: bool,
+    pub camera: bool,
+    pub device: DeviceSupport,
+    pub xiaoai: bool,
+}
+
+impl Features {
+    fn for_manager(version: &Path) -> Self {
+        let device = if device::supported(version) {
+            DeviceSupport::Legacy
+        } else if device::proxy_is_current(version) {
+            DeviceSupport::RestoreOnly
+        } else {
+            DeviceSupport::Unavailable
+        };
+        Self {
+            manager: true,
+            control_center: install::is_manager_60(version)
+                && version
+                    .join(crate::patches::control_center::TARGET_DLL)
+                    .is_file(),
+            camera: !install::is_v6_or_newer(version),
+            device,
+            xiaoai: false,
+        }
+    }
+}
+
+/// 一次探测同时生成可用操作和状态文本，避免在前端刷新途中选中不同版本。
+#[derive(Default)]
+pub struct InstallationStatus {
+    pub features: Features,
+    pub lines: Vec<String>,
+}
+
 pub fn status_lines() -> Vec<String> {
-    let mut out = Vec::new();
+    installation_status().lines
+}
+
+pub fn installation_status() -> InstallationStatus {
+    let mut status = InstallationStatus::default();
+    let out = &mut status.lines;
     out.push("== 小米电脑管家 / 超级小爱补丁状态 ==".to_string());
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();
     let xiaoai_root = install::find_xiaoai_root();
     if manager_root.is_none() && continuity_root.is_none() && xiaoai_root.is_none() {
         out.push("未探测到安装目录（可用 --dll/--dir 手动指定）。".to_string());
-        return out;
+        return status;
     }
     if let Some(root) = manager_root {
         out.push(String::new());
         out.push("-- XiaomiPCManager (全功能)--".to_string());
-        push_full_installation_status(&root, &mut out);
+        push_full_installation_status(&root, out, &mut status.features);
     }
     if let Some(root) = continuity_root {
         out.push(String::new());
@@ -57,7 +98,7 @@ pub fn status_lines() -> Vec<String> {
                 out.push(format!("最新版本目录：{}", version.display()));
                 let component = install::component_dir(&version);
                 out.push(format!("组件目录：{}", component.display()));
-                push_locale_status(&component.join(locale::TARGET_DLL), &mut out);
+                push_locale_status(&component.join(locale::TARGET_DLL), out);
                 out.push("  其他功能：当前产品仅支持地区伪装".to_string());
             }
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
@@ -69,6 +110,7 @@ pub fn status_lines() -> Vec<String> {
         out.push(format!("安装根目录：{}", root.display()));
         match xiaoai_installer::latest_version_dir(&root) {
             Ok(version) => {
+                status.features.xiaoai = true;
                 out.push(format!("最新版本目录：{}", version.display()));
                 out.push(format!(
                     "  {}: {}",
@@ -83,15 +125,14 @@ pub fn status_lines() -> Vec<String> {
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
         }
     }
-    out
+    status
 }
 
-fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
+fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &mut Features) {
     out.push(format!("安装根目录：{}", root.display()));
     match install::manager_version_dir(root) {
         Ok(version) => {
-            // 6.0 起组件迁入 <版本目录>\MiSmartShare；msimg32.dll 仍需与
-            // XiaomiPCManager.exe 同目录，因此设备伪装始终检查版本目录本身。
+            *features = Features::for_manager(&version);
             let is_v6 = install::is_v6_or_newer(&version);
             let component = install::component_dir(&version);
             out.push(format!("当前版本目录：{}", version.display()));
@@ -136,8 +177,8 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
                 "     Wi-Fi 本地路由: {}",
                 audio::wifi_route_state(&component)
             ));
-            if !device::supported(&version) {
-                if device::proxy_is_current(&version) {
+            if features.device != DeviceSupport::Legacy {
+                if features.device == DeviceSupport::RestoreOnly {
                     out.push("  检测到旧机型代理，可用 device revert 还原。".into());
                 }
                 return;
@@ -158,4 +199,34 @@ fn push_locale_status(path: &Path, out: &mut Vec<String>) {
     out.push(
         super::describe_locale(path).unwrap_or_else(|error| format!("  地区状态不可读：{error:#}")),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn version_and_files_determine_visible_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("5.8.0.74");
+        let new = dir.path().join("6.0.2.30");
+        let future = dir.path().join("6.1.0.0");
+        for path in [&old, &new, &future] {
+            fs::create_dir(path).unwrap();
+        }
+        let legacy = Features::for_manager(&old);
+        assert!(legacy.camera);
+        assert_eq!(legacy.device, DeviceSupport::Legacy);
+        assert!(!legacy.control_center);
+        assert!(!Features::for_manager(&new).control_center);
+        for path in [&new, &future] {
+            fs::write(path.join("XiaomiPCManager.dll"), b"fixture").unwrap();
+            fs::write(path.join(device::PROXY_DLL_NAME), b"unrelated").unwrap();
+            let features = Features::for_manager(path);
+            assert_eq!(features.control_center, path == &new);
+            assert!(!features.camera);
+            assert_eq!(features.device, DeviceSupport::Unavailable);
+        }
+    }
 }

@@ -47,16 +47,18 @@ fn main() {
 }
 
 fn refresh(app: &AppWindow) {
-    let full = ops::full_features_available();
-    app.set_full_features(full);
-    let (legacy, restore) = ops::legacy_device_options();
-    app.set_legacy_device_supported(legacy);
-    app.set_legacy_device_restore(restore);
-    app.set_xiaoai_available(ops::xiaoai_available());
-    app.set_control_center_supported(ops::control_center_available());
-    app.set_camera_supported(ops::camera_hook_available());
-    let status = ops::status_lines().join("\n");
-    app.set_status_text(status.into());
+    show_status(app, ops::installation_status());
+}
+
+fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
+    let features = status.features;
+    app.set_full_features(features.manager);
+    app.set_legacy_device_supported(features.device == ops::DeviceSupport::Legacy);
+    app.set_legacy_device_restore(features.device == ops::DeviceSupport::RestoreOnly);
+    app.set_xiaoai_available(features.xiaoai);
+    app.set_control_center_supported(features.control_center);
+    app.set_camera_supported(features.camera);
+    app.set_status_text(status.lines.join("\n").into());
 }
 
 fn append_log(app: &AppWindow, label: &str, result: Result<Vec<String>>) {

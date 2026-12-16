@@ -9,12 +9,6 @@ use std::path::{Path, PathBuf};
 
 pub const PROC_CONTROL_CENTER: &[&str] = &["XiaomiPcManager", "XiaomiPcHost"];
 
-pub fn control_center_available() -> bool {
-    resolve_full_version_dir().is_ok_and(|dir| {
-        install::is_manager_60(&dir) && dir.join(control_center::TARGET_DLL).is_file()
-    })
-}
-
 fn target(explicit: Option<PathBuf>) -> Result<PathBuf> {
     let path = if let Some(path) = explicit {
         ensure_full_feature_path_supported(&path, install::find_pc_continuity_root().as_deref())?;

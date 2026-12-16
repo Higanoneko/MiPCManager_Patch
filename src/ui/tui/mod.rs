@@ -15,7 +15,7 @@ use crossterm::{
 };
 use std::sync::mpsc;
 
-use crate::i18n;
+use mipcmanager_patch::i18n;
 
 use self::app::App;
 
