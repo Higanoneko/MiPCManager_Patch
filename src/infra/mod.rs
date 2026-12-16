@@ -10,3 +10,5 @@ pub mod dotnet;
 pub mod pe;
 pub mod powershell;
 pub mod registry;
+
+pub(crate) mod service;

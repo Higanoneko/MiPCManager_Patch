@@ -146,8 +146,9 @@ impl PatchRow {
         match (self, idx) {
             (PatchRow::Locale, 0) => {
                 let label = i18n::tr("tui.op.locale.apply", lang).to_string();
-                spawn_op(tx.clone(), label, lang, || {
-                    ops::apply_locale(None, "CN", true, false)
+                let region = app.region.clone();
+                spawn_op(tx.clone(), label, lang, move || {
+                    ops::apply_locale(None, &region, true, false)
                 });
             }
             (PatchRow::Locale, 1) => {
@@ -275,6 +276,7 @@ pub struct App {
     uninstall_idx: usize,
     log_scroll: usize,
 
+    region: String,
     device_preset_idx: usize,
     custom_device_model: Option<String>,
 
@@ -300,6 +302,7 @@ impl App {
             patch_btn_idx: 0,
             uninstall_idx: 0,
             log_scroll: 0,
+            region: "CN".into(),
             device_preset_idx: 0,
             custom_device_model: None,
             input_mode: None,
@@ -370,6 +373,13 @@ impl App {
                 self.patch_btn_idx = 0;
                 return true;
             }
+            KeyCode::Char('s') | KeyCode::Char('S') => {
+                self.refresh_status();
+                self.log.extend(self.status_lines.iter().cloned());
+                self.log_scroll = self.log.len().saturating_sub(1);
+                self.tab = Tab::Log;
+                return true;
+            }
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 self.refresh_status();
                 return true;
@@ -395,6 +405,16 @@ impl App {
             KeyCode::Esc => self.input_mode = None,
             KeyCode::Enter => {
                 if let Some(input) = self.input_mode.take() {
+                    if input.target == PatchRow::Locale {
+                        match ops::normalize_region(&input.buffer) {
+                            Ok(region) => self.region = region,
+                            Err(_) => {
+                                self.log.push(i18n::tr("region.invalid", self.lang).into());
+                                self.log_scroll = self.log.len().saturating_sub(1);
+                            }
+                        }
+                        return true;
+                    }
                     let model = input.buffer.trim().to_string();
                     if !model.is_empty() && input.target == PatchRow::Device {
                         self.custom_device_model = Some(model.clone());
@@ -476,7 +496,7 @@ impl App {
             KeyCode::Char('m') | KeyCode::Char('M') => self.cycle_preset(),
             KeyCode::Char('c') | KeyCode::Char('C') => {
                 let patch = self.rows[self.patch_idx];
-                if matches!(patch, PatchRow::Device) {
+                if matches!(patch, PatchRow::Device | PatchRow::Locale) {
                     self.input_mode = Some(InputMode {
                         target: patch,
                         buffer: String::new(),
@@ -661,6 +681,7 @@ impl App {
         }
         if let Some(ref input) = self.input_mode {
             let target_label = match input.target {
+                PatchRow::Locale => i18n::tr("region.input", self.lang),
                 PatchRow::Device => i18n::tr("tui.input.device", self.lang),
                 _ => "",
             };
@@ -704,13 +725,7 @@ impl App {
             )
         };
 
-        let ver = self.status_lines.first().cloned().unwrap_or_default();
-        let ver_short = if ver.len() > 30 {
-            format!("{}…", &ver[..27])
-        } else {
-            ver
-        };
-
+        let ver_short = concat!("v", env!("CARGO_PKG_VERSION"));
         let right_line = Line::from(vec![
             Span::styled(
                 format!(" {ver_short} "),
@@ -770,6 +785,10 @@ impl App {
 
         let extra = if is_sel {
             match patch {
+                PatchRow::Locale => vec![Line::from(Span::styled(
+                    i18n::tr("region.shortcut", lang).replace("{region}", &self.region),
+                    theme::item_hint(),
+                ))],
                 PatchRow::Device => {
                     let model = self.current_device_model();
                     let preset = &devicelist::devices()[self.device_preset_idx];
@@ -948,4 +967,42 @@ where
         }
         let _ = tx.send(LogMessage::Done);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn input_region_uses_same_validation_as_cli() {
+        let (tx, _) = std::sync::mpsc::channel();
+        let mut app = App::new(tx, Lang::En);
+        for input in ["jp", "j1", "日本", ""] {
+            app.handle_key(KeyCode::Char('c'));
+            for ch in input.chars() {
+                app.handle_key(KeyCode::Char(ch));
+            }
+            app.handle_key(KeyCode::Enter);
+            assert_eq!(app.region, "JP");
+        }
+        app.handle_key(KeyCode::Char('s'));
+        assert!(app.tab == Tab::Log);
+        assert!(!app.log.is_empty());
+    }
+
+    #[test]
+    fn narrow_terminal_handles_multibyte_status_and_log() {
+        let (tx, _) = std::sync::mpsc::channel();
+        let mut app = App::new(tx, Lang::Zh);
+        app.log.push("互联地区覆盖测试".repeat(18));
+        app.status_lines = vec!["状态 — 跨地区剪贴板".repeat(10)];
+        for width in [44, 80, 120] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 26)).unwrap();
+            for tab in [Tab::Patches, Tab::Log] {
+                app.tab = tab;
+                terminal.draw(|frame| app.render(frame)).unwrap();
+            }
+        }
+    }
 }

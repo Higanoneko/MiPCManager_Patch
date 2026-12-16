@@ -57,7 +57,7 @@ pub fn status_lines() -> Vec<String> {
                 out.push(format!("最新版本目录：{}", version.display()));
                 let component = install::component_dir(&version);
                 out.push(format!("组件目录：{}", component.display()));
-                push_file_status(&component.join(locale::TARGET_DLL), &mut out);
+                push_locale_status(&component.join(locale::TARGET_DLL), &mut out);
                 out.push("  其他功能：当前产品仅支持地区伪装".to_string());
             }
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
@@ -104,7 +104,7 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
                     "旧版布局"
                 }
             ));
-            push_file_status(&component.join(locale::TARGET_DLL), out);
+            push_locale_status(&component.join(locale::TARGET_DLL), out);
             if install::is_manager_60(&version) {
                 let path = version.join(crate::patches::control_center::TARGET_DLL);
                 match super::describe_control_center(&path) {
@@ -154,13 +154,8 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn push_file_status(path: &Path, out: &mut Vec<String>) {
-    let exists = path.exists();
-    let bak = install::backup_path(path).exists();
-    out.push(format!(
-        "  {} | 存在:{} | 备份:{}",
-        path.file_name().unwrap().to_string_lossy(),
-        if exists { "是" } else { "否" },
-        if bak { "有" } else { "无" }
-    ));
+fn push_locale_status(path: &Path, out: &mut Vec<String>) {
+    out.push(
+        super::describe_locale(path).unwrap_or_else(|error| format!("  地区状态不可读：{error:#}")),
+    );
 }

@@ -26,6 +26,25 @@ pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack, needle)
 }
 
+/// 允许缺失，但不能有第二处相同特征（包括部分重叠的匹配）。
+pub fn unique_offset(data: &[u8], signature: &[u8]) -> Result<Option<usize>> {
+    let offset = find_bytes(data, signature);
+    if let Some(start) = offset
+        && find_bytes(&data[start + 1..], signature).is_some()
+    {
+        bail!("特征不唯一，已中止修改");
+    }
+    Ok(offset)
+}
+
+pub fn utf16z(value: &str) -> Vec<u8> {
+    value
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
 /// 在海量字节中唯一定位一个候选值字节。
 ///
 /// 搜索模式：`prefix ++ [value ∈ candidates] ++ suffix`。

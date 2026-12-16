@@ -1,136 +1,264 @@
-use crate::{
-    infra,
-    install::{FileChange, FilePlan},
-};
-use anyhow::{Result, bail};
-use std::path::Path;
+//! 地区兼容。5.x 与独立互联仅改值名，完整版 6.0 改读专用路径。
+//! 6.0 思路源自 Gosoki（MIT），见 THIRD_PARTY_NOTICES.md。
 
-/// 目标 DLL 文件名。
-pub const TARGET_DLL: &str = "micont_rtm.dll";
-
-/// 锚点：宽字符串 `Geo\0`（紧邻待改值名之前，确保唯一）。
-const ANCHOR_GEO: &[u8] = &[0x47, 0x00, 0x65, 0x00, 0x6F, 0x00, 0x00, 0x00];
-/// 原值名：宽字符串 `Name` + 终止符（10 字节）。
-const ORIG_NAME: &[u8] = &[0x4E, 0x00, 0x61, 0x00, 0x6D, 0x00, 0x65, 0x00, 0x00, 0x00];
-/// 新值名：宽字符串 `XCN` + 终止符 + 补位（10 字节，与原值名等长）。
-const PATCHED_NAME: &[u8] = &[0x58, 0x00, 0x43, 0x00, 0x4E, 0x00, 0x00, 0x00, 0x00, 0x00];
-
-/// 注册表中用于伪装的值名与所在键。
-const GEO_KEY: &str = r"Control Panel\International\Geo";
-const SPOOF_VALUE_NAME: &str = "XCN";
+mod settings;
 
 pub use super::PatchOutcome;
+use super::PatchState;
+use crate::{
+    infra::{
+        bytes::{find_bytes, unique_offset, utf16z},
+        registry::{self, Batch},
+    },
+    install::{self, FileChange, FilePlan},
+};
+use anyhow::{Result, bail, ensure};
+use std::path::Path;
 
-/// 在 DLL 字节中查找并应用值名替换。返回是否实际改动。
+pub const TARGET_DLL: &str = "micont_rtm.dll";
+const GEO_KEY: &str = r"Control Panel\International\Geo";
+const OVERRIDE_KEY: &str = r"Software\MI\micont\GeoOverride";
+const SPOOF_VALUE_NAME: &str = "XCN";
+
+const ANCHOR_GEO: &[u8] = &[0x47, 0, 0x65, 0, 0x6f, 0, 0, 0];
+const ORIG_NAME: &[u8] = &[0x4e, 0, 0x61, 0, 0x6d, 0, 0x65, 0, 0, 0];
+const PATCHED_NAME: &[u8] = &[0x58, 0, 0x43, 0, 0x4e, 0, 0, 0, 0, 0];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    Legacy,
+    GeoOverride,
+}
+
+impl Strategy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Legacy => "旧版 XCN",
+            Self::GeoOverride => "6.0 剪贴板地区覆盖",
+        }
+    }
+
+    fn patch(self, data: &mut [u8]) -> Result<PatchOutcome> {
+        match self {
+            Self::Legacy => patch_bytes(data),
+            Self::GeoOverride => patch_override(data),
+        }
+    }
+}
+
+fn v6_layout(path: &Path) -> bool {
+    let Some(component) = path.parent() else {
+        return false;
+    };
+    component
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(install::MISMART_SHARE_REL))
+        && component.parent().is_some_and(install::is_manager_60)
+}
+
+fn strategy(path: &Path, data: &[u8]) -> Strategy {
+    if find_bytes(data, &utf16z(OVERRIDE_KEY)).is_some()
+        || (v6_layout(path) && find_bytes(data, &[ANCHOR_GEO, PATCHED_NAME].concat()).is_none())
+    {
+        Strategy::GeoOverride
+    } else {
+        Strategy::Legacy
+    }
+}
+
+fn replace(data: &mut [u8], before: &[u8], after: &[u8]) -> Result<PatchOutcome> {
+    ensure!(after.len() <= before.len(), "目标字符串空间不足");
+    match (unique_offset(data, before)?, unique_offset(data, after)?) {
+        (Some(at), None) => {
+            data[at..at + before.len()].fill(0);
+            data[at..at + after.len()].copy_from_slice(after);
+            Ok(PatchOutcome::Patched)
+        }
+        (None, Some(at)) => {
+            ensure!(
+                data.get(at + after.len()..at + before.len())
+                    .is_some_and(|pad| pad.iter().all(|&b| b == 0)),
+                "替换字符串后填充异常"
+            );
+            Ok(PatchOutcome::AlreadyPatched)
+        }
+        (Some(_), Some(_)) => bail!("同时存在新旧地区特征，已中止修改"),
+        (None, None) => bail!("未识别 {TARGET_DLL} 中的地区特征，可能版本结构已变更"),
+    }
+}
+
+/// 保留旧版纯字节 API，适用于 PcContinuity、HyperConnect 和管家 5.x。
 pub fn patch_bytes(data: &mut [u8]) -> Result<PatchOutcome> {
-    let orig_sig = [ANCHOR_GEO, ORIG_NAME].concat();
-    let patched_sig = [ANCHOR_GEO, PATCHED_NAME].concat();
+    replace(
+        data,
+        &[ANCHOR_GEO, ORIG_NAME].concat(),
+        &[ANCHOR_GEO, PATCHED_NAME].concat(),
+    )
+}
 
-    if infra::bytes::find_bytes(data, &orig_sig).is_some() {
-        let pos = infra::bytes::find_bytes(data, &orig_sig).unwrap();
-        let name_at = pos + ANCHOR_GEO.len();
-        data[name_at..name_at + PATCHED_NAME.len()].copy_from_slice(PATCHED_NAME);
-        return Ok(PatchOutcome::Patched);
+fn patch_override(data: &mut [u8]) -> Result<PatchOutcome> {
+    let before = utf16z(GEO_KEY);
+    let after = utf16z(OVERRIDE_KEY);
+    ensure!(
+        find_bytes(data, &[ANCHOR_GEO, PATCHED_NAME].concat()).is_none(),
+        "检测到旧版 XCN 补丁，请先还原"
+    );
+    if let Some(at) = find_bytes(data, &after) {
+        ensure!(
+            data.get(at + before.len()..)
+                .is_none_or(|tail| !tail.starts_with(PATCHED_NAME)),
+            "检测到新旧补丁叠加，已中止修改"
+        );
     }
-    if infra::bytes::find_bytes(data, &patched_sig).is_some() {
-        return Ok(PatchOutcome::AlreadyPatched);
+    replace(data, &before, &after)
+}
+
+pub fn normalize_region(region: &str) -> Result<String> {
+    let region = region.trim();
+    ensure!(
+        region.len() == 2 && region.bytes().all(|c| c.is_ascii_alphabetic()),
+        "地区代码必须是两位英文字母，例如 CN、US"
+    );
+    Ok(region.to_ascii_uppercase())
+}
+
+pub(crate) struct Plan {
+    pub files: FilePlan<PatchOutcome>,
+    pub settings: Batch,
+    pub strategy: Strategy,
+    pub v6: bool,
+}
+
+impl Plan {
+    pub fn changed(&self) -> bool {
+        self.files.changed() || self.settings.changed()
     }
-    bail!("未在 {TARGET_DLL} 中找到 `Geo\\Name` 特征，可能版本结构已变更");
+
+    pub fn commit_with<T>(&self, finish: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.files.commit_with(|| self.settings.commit_with(finish))
+    }
 }
 
-pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<PatchOutcome>> {
+pub(crate) fn plan_apply(path: &Path, region: &str, write_registry: bool) -> Result<Plan> {
+    let region = normalize_region(region)?;
     let mut file = FileChange::read(path)?;
-    file.validate_backup(|bytes| patch_bytes(bytes))?;
-    let outcome = patch_bytes(&mut file.after)?;
-    Ok(FilePlan::new([file], outcome))
-}
-
-pub fn apply(path: &Path, region: &str, write_registry: bool) -> Result<PatchOutcome> {
-    let plan = plan_apply(path)?;
-    plan.commit_with(|| {
-        if write_registry {
-            set_registry(region)
-        } else {
-            Ok(())
+    let kind = strategy(path, &file.after);
+    ensure!(
+        !v6_layout(path) || kind != Strategy::Legacy,
+        "检测到旧版 XCN 地区补丁，请先使用 locale revert 还原，再应用 6.0 新方案"
+    );
+    file.validate_backup(|bytes| kind.patch(bytes))?;
+    let outcome = kind.patch(&mut file.after)?;
+    let settings = if write_registry {
+        if outcome == PatchOutcome::AlreadyPatched {
+            ensure!(
+                file.backup().is_some_and(|b| b != file.after),
+                "缺少本工具的原始备份，请先用原工具还原地区补丁"
+            );
         }
-    })?;
-    Ok(plan.outcome)
-}
-
-pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
-    let mut file = FileChange::read(path)?;
-    file.validate_backup(|bytes| patch_bytes(bytes))?;
-    file.restore()?;
-    Ok(FilePlan::new([file], ()))
-}
-
-pub fn revert(path: &Path, remove_registry: bool) -> Result<()> {
-    plan_revert(path)?.commit_with(|| {
-        if remove_registry {
-            remove_registry_value()
-        } else {
-            Ok(())
-        }
+        settings::plan(kind, Some(&region), false)?
+    } else {
+        Batch::default()
+    };
+    Ok(Plan {
+        files: FilePlan::new([file], outcome),
+        settings,
+        strategy: kind,
+        v6: v6_layout(path),
     })
 }
 
-/// 写入 `HKCU\Control Panel\International\Geo\XCN = <region>`。
-pub fn set_registry(region: &str) -> Result<()> {
-    infra::registry::set_hkcu_string(GEO_KEY, SPOOF_VALUE_NAME, region)
+pub(crate) fn plan_revert(path: &Path, remove_registry: bool) -> Result<Plan> {
+    let mut file = FileChange::read(path)?;
+    let kind = strategy(path, &file.after);
+    file.validate_backup(|bytes| kind.patch(bytes))?;
+    let mut probe = file.original()?.to_vec();
+    ensure!(
+        kind.patch(&mut probe)? == PatchOutcome::Patched,
+        "地区备份已经是补丁状态，不能当作原版还原"
+    );
+    let was_patched = file.after != file.original()?;
+    file.restore()?;
+    let settings = if remove_registry {
+        settings::plan(kind, None, was_patched)?
+    } else {
+        Batch::default()
+    };
+    Ok(Plan {
+        files: FilePlan::new([file], PatchOutcome::Patched),
+        settings,
+        strategy: kind,
+        v6: v6_layout(path),
+    })
 }
 
-pub(crate) fn remove_registry_value() -> Result<()> {
-    infra::registry::delete_hkcu_value(GEO_KEY, SPOOF_VALUE_NAME)
+pub fn apply(path: &Path, region: &str, write_registry: bool) -> Result<PatchOutcome> {
+    let plan = plan_apply(path, region, write_registry)?;
+    plan.commit_with(|| Ok(plan.files.outcome))
+}
+
+pub fn revert(path: &Path, remove_registry: bool) -> Result<()> {
+    plan_revert(path, remove_registry)?.commit_with(|| Ok(()))
+}
+
+pub fn set_registry(region: &str) -> Result<()> {
+    registry::set_hkcu_string(GEO_KEY, SPOOF_VALUE_NAME, &normalize_region(region)?)
+}
+
+pub struct Status {
+    pub strategy: Strategy,
+    pub state: PatchState,
+    pub detail: String,
+}
+
+pub fn current_state(path: &Path) -> Result<Status> {
+    if !path.try_exists()? {
+        let state = if install::backup_path(path).try_exists()? {
+            PatchState::NeedsRecovery
+        } else {
+            PatchState::Missing
+        };
+        return Ok(Status {
+            state,
+            strategy: if v6_layout(path) {
+                Strategy::GeoOverride
+            } else {
+                Strategy::Legacy
+            },
+            detail: String::new(),
+        });
+    }
+    let mut file = FileChange::read(path)?;
+    let kind = strategy(path, &file.after);
+    let mut result = Status {
+        strategy: kind,
+        state: PatchState::Original,
+        detail: String::new(),
+    };
+    if file.validate_backup(|bytes| kind.patch(bytes)).is_err() {
+        result.state = PatchState::External;
+        return Ok(result);
+    }
+    let applied = match kind.patch(&mut file.after) {
+        Ok(PatchOutcome::AlreadyPatched) => true,
+        Ok(PatchOutcome::Patched) => false,
+        Err(e) => {
+            result.state = PatchState::Incompatible;
+            result.detail = e.to_string();
+            return Ok(result);
+        }
+    };
+    if applied && file.backup().is_none_or(|b| b == file.after) {
+        result.state = PatchState::NeedsRecovery;
+        result.detail = "缺少可用于还原的原始备份".into();
+    } else {
+        (result.state, result.detail) = settings::describe(kind, applied)?;
+    }
+    if kind == Strategy::Legacy && v6_layout(path) {
+        result.detail.push_str("，请先还原再应用 6.0 方案");
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn patch_then_idempotent() {
-        // 构造：前缀 + Geo\0 + Name\0\0 + 后缀
-        let mut buf = vec![0xAB; 4];
-        buf.extend_from_slice(ANCHOR_GEO);
-        buf.extend_from_slice(ORIG_NAME);
-        buf.extend_from_slice(&[0xCD; 4]);
-        let snapshot_len = buf.len();
-
-        assert_eq!(patch_bytes(&mut buf).unwrap(), PatchOutcome::Patched);
-        assert_eq!(buf.len(), snapshot_len, "补丁必须等长，不得移位");
-        // Name 已变为 XCN
-        let name_at = 4 + ANCHOR_GEO.len();
-        assert_eq!(&buf[name_at..name_at + PATCHED_NAME.len()], PATCHED_NAME);
-        // 再次执行应识别为已打补丁
-        assert_eq!(patch_bytes(&mut buf).unwrap(), PatchOutcome::AlreadyPatched);
-    }
-
-    /// 用未入库的厂商 DLL 验证真实 PcContinuity 版本。
-    ///
-    /// 运行时设置 `MIPCM_PCC_FIXTURE` 为 `micont_rtm.dll` 路径，并加 `--ignored`。
-    #[test]
-    #[ignore = "requires MIPCM_PCC_FIXTURE pointing to a real PcContinuity micont_rtm.dll"]
-    fn patches_real_pc_continuity_fixture() {
-        let path = std::env::var_os("MIPCM_PCC_FIXTURE")
-            .map(std::path::PathBuf::from)
-            .expect("MIPCM_PCC_FIXTURE must point to micont_rtm.dll");
-        let original = std::fs::read(&path).expect("failed to read PcContinuity fixture");
-        let mut patched = original.clone();
-
-        assert_eq!(patch_bytes(&mut patched).unwrap(), PatchOutcome::Patched);
-        assert_eq!(patched.len(), original.len());
-        assert_eq!(
-            original
-                .iter()
-                .zip(&patched)
-                .filter(|(before, after)| before != after)
-                .count(),
-            4,
-            "PcContinuity 样本应只改写 Name -> XCN 的 4 个非零字节"
-        );
-        assert_eq!(
-            patch_bytes(&mut patched).unwrap(),
-            PatchOutcome::AlreadyPatched
-        );
-    }
-}
+mod tests;

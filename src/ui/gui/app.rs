@@ -116,10 +116,20 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
 
     app.on_apply_locale({
         let app_weak = app_weak.clone();
-        move || {
+        move |value: SharedString| {
             let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("gui.op.locale.apply", lang), || {
-                ops::apply_locale(None, "CN", true, false)
+            let label = i18n::tr("gui.op.locale.apply", lang);
+            let Ok(region) = ops::normalize_region(&value) else {
+                append_log(
+                    &app,
+                    label,
+                    Err(anyhow::anyhow!(i18n::tr("region.invalid", lang))),
+                );
+                return;
+            };
+            app.set_region(region.as_str().into());
+            run_patch(&app, label, move || {
+                ops::apply_locale(None, &region, true, false)
             });
         }
     });

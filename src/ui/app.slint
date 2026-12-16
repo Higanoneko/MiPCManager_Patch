@@ -22,6 +22,7 @@ export component AppWindow inherits Window {
     min-height: 720px;
 
     in-out property <string> status-text;
+    in-out property <string> region: "CN";
     in-out property <string> log-text;
     in-out property <bool> full-features: false;
     in-out property <bool> xiaoai-available: false;
@@ -52,7 +53,7 @@ export component AppWindow inherits Window {
     callback licenses();
     callback apply-control-center();
     callback revert-control-center();
-    callback apply-locale();
+    callback apply-locale(string);
     callback revert-locale();
     callback apply-device(string);
     callback revert-device();
@@ -208,12 +209,22 @@ export component AppWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: 6px;
+                                    Text {
+                                        text: root.tr("region.input");
+                                        vertical-alignment: center;
+                                        color: Palette.foreground;
+                                    }
+                                    LineEdit {
+                                        text <=> root.region;
+                                        placeholder-text: "CN";
+                                        width: 68px;
+                                    }
                                     Button {
                                         height: 30px;
                                         width: 80px;
                                         primary: true;
                                         text: root.tr("btn.apply");
-                                        clicked => { root.apply-locale(); }
+                                        clicked => { root.apply-locale(root.region); }
                                     }
 
                                     Button {

@@ -161,14 +161,7 @@ pub fn draw_log_panel(f: &mut Frame, area: Rect, log: &[String], scroll: usize, 
                 base
             };
 
-            Line::from(Span::styled(
-                if line.len() > inner.width as usize {
-                    &line[..inner.width as usize]
-                } else {
-                    line.as_str()
-                },
-                style,
-            ))
+            Line::from(Span::styled(line.as_str(), style))
         })
         .collect();
 
@@ -221,17 +214,7 @@ pub fn draw_mini_log(f: &mut Frame, area: Rect, log: &[String]) {
             } else {
                 theme::mini_log_info()
             };
-            Line::from(Span::styled(
-                format!(
-                    " {}",
-                    if line.len() > inner.width.saturating_sub(2) as usize {
-                        &line[..inner.width.saturating_sub(2) as usize]
-                    } else {
-                        line
-                    }
-                ),
-                base,
-            ))
+            Line::from(Span::styled(format!(" {line}"), base))
         })
         .collect();
 

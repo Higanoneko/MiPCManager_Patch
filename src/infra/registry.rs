@@ -1,12 +1,13 @@
 //! 字符串注册表值。只有键或值确实缺失时返回 None，保留权限、类型等错误。
 //! 单元测试统一走线程隔离的内存实现，绝不读写当前用户的真实配置。
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Hive {
     CurrentUser,
     Machine,
+    Users,
 }
 
 #[cfg(all(windows, not(test)))]
@@ -19,6 +20,7 @@ mod backend {
         match hive {
             Hive::CurrentUser => RegKey::predef(HKEY_CURRENT_USER),
             Hive::Machine => RegKey::predef(HKEY_LOCAL_MACHINE),
+            Hive::Users => RegKey::predef(HKEY_USERS),
         }
     }
 
@@ -86,6 +88,94 @@ pub fn get_hkcu_string(key: &str, name: &str) -> Option<String> {
     try_get_hkcu_string(key, name).ok().flatten()
 }
 
+/// 一个确定的字符串值。预检和提交均通过它访问注册表，区分读取失败和不存在。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Value {
+    pub hive: Hive,
+    pub key: &'static str,
+    pub name: &'static str,
+}
+
+impl Value {
+    pub fn read(self) -> Result<Option<String>> {
+        backend::read(self.hive, self.key, self.name)
+            .with_context(|| format!("无法读取 {:?}\\{}\\{}", self.hive, self.key, self.name))
+    }
+
+    fn replace(self, value: Option<&str>) -> Result<()> {
+        backend::write(self.hive, self.key, self.name, value)
+            .with_context(|| format!("无法更新 {:?}\\{}\\{}", self.hive, self.key, self.name))
+    }
+
+    fn check(self, expected: Option<&str>) -> Result<()> {
+        anyhow::ensure!(
+            self.read()?.as_deref() == expected,
+            "注册表值已改变：{:?}\\{}\\{}",
+            self.hive,
+            self.key,
+            self.name
+        );
+        Ok(())
+    }
+}
+
+struct Edit {
+    target: Value,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Batch(Vec<Edit>);
+
+impl Batch {
+    pub fn stage(&mut self, target: Value, before: Option<String>, after: Option<String>) {
+        self.0.push(Edit {
+            target,
+            before,
+            after,
+        });
+    }
+
+    pub fn changed(&self) -> bool {
+        self.0.iter().any(|e| e.before != e.after)
+    }
+
+    /// 只撤回本次确实写过的值。若又被外部修改，则报告冲突并保留外部值。
+    pub fn commit_with<T>(&self, finish: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut written = Vec::new();
+        let result = (|| {
+            for edit in &self.0 {
+                edit.target.check(edit.before.as_deref())?;
+                if edit.before != edit.after {
+                    edit.target.replace(edit.after.as_deref())?;
+                    written.push(edit);
+                    edit.target.check(edit.after.as_deref())?;
+                }
+            }
+            finish()
+        })();
+        result.map_err(|mut error| {
+            for edit in written.into_iter().rev() {
+                if let Err(e) = edit
+                    .target
+                    .check(edit.after.as_deref())
+                    .and_then(|_| edit.target.replace(edit.before.as_deref()))
+                    .and_then(|_| edit.target.check(edit.before.as_deref()))
+                {
+                    error = error.context(format!("注册表回滚失败：{e:#}"));
+                }
+            }
+            error
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_write(hive: Hive) {
+    backend::FAIL_ON.with(|fail| fail.set(Some(hive)));
+}
+
 #[cfg(test)]
 mod backend {
     use super::*;
@@ -93,6 +183,7 @@ mod backend {
 
     type Entries = HashMap<(Hive, String, String), String>;
     thread_local! {
+        pub(super) static FAIL_ON: std::cell::Cell<Option<Hive>> = const { std::cell::Cell::new(None) };
         static VALUES: RefCell<Entries> = RefCell::default();
     }
 
@@ -101,6 +192,10 @@ mod backend {
     }
 
     pub(super) fn write(hive: Hive, key: &str, name: &str, value: Option<&str>) -> Result<()> {
+        if FAIL_ON.with(|fail| fail.get() == Some(hive)) {
+            FAIL_ON.with(|fail| fail.set(None));
+            anyhow::bail!("测试模拟注册表拒绝写入");
+        }
         VALUES.with_borrow_mut(|map| {
             let id = (hive, key.into(), name.into());
             match value {

@@ -18,6 +18,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 pub use audio::BroadcastMode;
+pub use locale::normalize_region;
 use std::path::{Path, PathBuf};
 
 pub const THIRD_PARTY_NOTICES: &str = include_str!("../THIRD_PARTY_NOTICES.md");
@@ -34,16 +35,20 @@ pub fn camera_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
 
 pub fn locale_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
     let path = resolve_locale_dll(dll)?;
-    let plan = locale::plan_apply(&path)?;
-    Ok(vec![format!(
-        "{}：{}",
-        path.display(),
-        if plan.changed() {
-            "未应用"
-        } else {
-            "已应用"
-        }
-    )])
+    Ok(vec![
+        format!("目标：{}", path.display()),
+        describe_locale(&path)?,
+    ])
+}
+
+fn describe_locale(path: &Path) -> Result<String> {
+    let status = locale::current_state(path)?;
+    Ok(format!(
+        "  {}：{}  {}",
+        status.strategy.label(),
+        status.state.label(),
+        status.detail
+    ))
 }
 
 /// 各功能在打补丁前需要关闭的进程（不含扩展名）。补丁后由用户手动重新打开。
@@ -64,20 +69,24 @@ pub fn apply_locale(
     no_kill: bool,
 ) -> Result<Vec<String>> {
     let path = resolve_locale_dll(dll)?;
-    let plan = locale::plan_apply(&path)?;
-    PatchOp {
-        procs: PROC_LOCALE,
-        no_kill,
-        required: true,
+    let region = locale::normalize_region(region)?;
+    let plan = locale::plan_apply(&path, &region, write_registry)?;
+    let mut log = run_locale(&plan, no_kill)?;
+    log.push(format!(
+        "{}：{}",
+        if plan.files.changed() {
+            "已更新地区文件"
+        } else {
+            "地区文件无需改动"
+        },
+        path.display()
+    ));
+    if write_registry {
+        log.push(format!("互联地区：{region}"));
+    } else {
+        log.push("已跳过注册表操作。".into());
     }
-    .execute(plan, |outcome| {
-        let mut log = file_log("地区伪装", &path, *outcome);
-        if write_registry {
-            locale::set_registry(region)?;
-            log.push(format!("已设置互联地区为 {region}"));
-        }
-        Ok(log)
-    })
+    Ok(log)
 }
 
 pub fn revert_locale(
@@ -86,18 +95,54 @@ pub fn revert_locale(
     no_kill: bool,
 ) -> Result<Vec<String>> {
     let path = resolve_locale_dll(dll)?;
-    let plan = locale::plan_revert(&path)?;
-    PatchOp {
-        procs: PROC_LOCALE,
-        no_kill,
-        required: true,
+    let plan = locale::plan_revert(&path, remove_registry)?;
+    let mut log = run_locale(&plan, no_kill)?;
+    log.push(format!("已还原地区文件：{}", path.display()));
+    if !remove_registry {
+        log.push("已保留注册表配置。".into());
     }
-    .execute(plan, |_| {
-        if remove_registry {
-            locale::remove_registry_value()?;
-        }
-        Ok(revert_log("地区伪装", &path))
-    })
+    Ok(log)
+}
+
+fn run_locale(plan: &locale::Plan, no_kill: bool) -> Result<Vec<String>> {
+    let procs = if !plan.changed() || plan.v6 || no_kill {
+        &[][..]
+    } else {
+        PROC_LOCALE
+    };
+    let op = PatchOp {
+        procs,
+        required: true,
+        no_kill,
+    };
+    let mut log = vec![format!("地区方案：{}", plan.strategy.label())];
+    run_patch(
+        &op,
+        &mut log,
+        || {
+            if plan.v6 && plan.changed() && !no_kill {
+                crate::infra::service::with_stopped(PROC_LOCALE[0], |resume| {
+                    plan.commit_with(resume)
+                })
+            } else {
+                plan.commit_with(|| Ok(false))
+            }
+        },
+        |restarted| {
+            if !plan.changed() {
+                vec![]
+            } else if *restarted {
+                vec!["已恢复互联服务的运行状态。".into()]
+            } else if no_kill {
+                vec!["已跳过进程和服务操作，若互联正在运行，请手动重启互联服务。".into()]
+            } else if !plan.v6 {
+                vec![RESTART_HINT.into()]
+            } else {
+                vec!["互联服务原先未运行或未安装，已保留原状态。".into()]
+            }
+        },
+    )?;
+    Ok(log)
 }
 
 fn file_log(name: &str, path: &Path, outcome: PatchOutcome) -> Vec<String> {

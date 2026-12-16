@@ -23,11 +23,11 @@ enum Command {
         #[command(subcommand)]
         action: PatchAction,
     },
-    /// 地区伪装（micont_rtm.dll）
+    /// 互联地区（6.0 跨地区剪贴板及旧版地区兼容）
     Locale {
         #[command(subcommand)]
         action: PatchAction,
-        /// 伪装地区代码（默认 CN）
+        /// 手机的两位地区代码，例如 CN、US、JP
         #[arg(long, default_value = "CN", global = true)]
         region: String,
         /// 不修改注册表
