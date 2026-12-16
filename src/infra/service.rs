@@ -68,12 +68,7 @@ pub(crate) fn with_stopped(
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use windows::{exclusive, query, start, stop, write_step};
-
-#[cfg(not(windows))]
-pub(crate) fn exclusive<T>(_name: &str, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    action()
-}
+pub(crate) use windows::{query, start, stop, write_step};
 
 #[cfg(test)]
 pub(crate) use tests::simulate_failed_restart;

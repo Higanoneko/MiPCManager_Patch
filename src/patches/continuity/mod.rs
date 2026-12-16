@@ -257,7 +257,7 @@ fn status(host: &dyn Host, root: &Path) -> Result<Status> {
 }
 
 pub(crate) fn exclusive<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
-    crate::infra::service::exclusive(LOCK, action)
+    crate::infra::lock::exclusive(LOCK, action)
 }
 
 /// 只在已确认主产品卸载成功后调用。任务名相同但归属不同的任务保留。

@@ -9,4 +9,5 @@ pub mod pe;
 pub mod powershell;
 pub mod registry;
 
+pub(crate) mod lock;
 pub(crate) mod service;

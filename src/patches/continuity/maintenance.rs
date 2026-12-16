@@ -9,7 +9,7 @@ pub(crate) fn with_stopped(
     #[cfg(test)]
     return service::with_stopped(CORE_SERVICE, action);
     #[cfg(not(test))]
-    service::exclusive(LOCK, || {
+    super::exclusive(|| {
         with_dependents(&platform::System, || {
             service::with_stopped(CORE_SERVICE, action)
         })
