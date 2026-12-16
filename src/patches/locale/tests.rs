@@ -176,6 +176,20 @@ fn external_registry_edits_are_not_overwritten_on_reapply_or_restore() {
 }
 
 #[test]
+fn region_only_update_rechecks_original_before_writing_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = v6_target(dir.path(), &original_v6());
+    apply(&target, "JP", true).unwrap();
+    let plan = plan_apply(&target, "CN", true).unwrap();
+    assert!(!plan.files.changed());
+    fs::write(install::backup_path(&target), b"replaced externally").unwrap();
+    assert!(plan.commit_with(|| Ok(())).is_err());
+    assert_eq!(USER.read().unwrap().as_deref(), Some("JP"));
+    assert_eq!(SYSTEM.read().unwrap().as_deref(), Some("JP"));
+    assert_eq!(current_state(&target).unwrap().state, PatchState::External);
+}
+
+#[test]
 fn failed_service_restart_undoes_both_scopes_and_file() {
     let dir = tempfile::tempdir().unwrap();
     let original = original_v6();

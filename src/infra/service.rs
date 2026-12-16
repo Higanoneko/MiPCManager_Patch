@@ -54,9 +54,13 @@ pub(crate) fn with_stopped(
     let handle = windows::Handle::open(name)?;
     #[cfg(all(windows, not(test)))]
     let service = handle.as_ref().map(|h| h as &dyn Service);
-    #[cfg(any(test, not(windows)))]
+    #[cfg(all(not(test), not(windows)))]
     let service = None;
-    stopped(service, action).with_context(|| format!("服务 {name} 关联操作未完成"))
+    #[cfg(not(test))]
+    let result = stopped(service, action);
+    #[cfg(test)]
+    let result = tests::run_with_fake(action);
+    result.with_context(|| format!("服务 {name} 关联操作未完成"))
 }
 
 #[cfg(all(windows, not(test)))]
@@ -152,6 +156,9 @@ mod windows {
 }
 
 #[cfg(test)]
+pub(crate) use tests::simulate_failed_restart;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
@@ -208,21 +215,24 @@ mod tests {
         assert_eq!((svc.starts.get(), svc.stops.get()), (2, 2));
     }
 
-    #[test]
-    fn restart_failure_rolls_back_file_before_recovery() {
-        use crate::install::{FileChange, FilePlan};
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sample");
-        std::fs::write(&file, b"before").unwrap();
-        let mut edit = FileChange::read(&file).unwrap();
-        edit.after = b"after".to_vec();
-        let plan = FilePlan::new([edit], ());
+    thread_local! {
+        static SERVICE: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn run_with_fake(
+        action: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        SERVICE.with_borrow(|slot| stopped(slot.as_ref().map(|s| s as &dyn Service), action))
+    }
+
+    pub(crate) fn simulate_failed_restart(action: impl FnOnce()) {
         let svc = Fake::default();
         svc.active.set(true);
         svc.fail_start.set(true);
-        assert!(stopped(Some(&svc), |resume| plan.commit_with(resume)).is_err());
+        SERVICE.set(Some(svc));
+        action();
+        let svc = SERVICE.take().unwrap();
         assert!(svc.active.get());
         assert_eq!((svc.starts.get(), svc.stops.get()), (2, 1));
-        assert_eq!(std::fs::read(file).unwrap(), b"before");
     }
 }

@@ -184,3 +184,29 @@ fn v6_rejects_legacy_devices_before_writing_anything() {
     fs::create_dir(&legacy).unwrap();
     assert!(device::supported(&legacy));
 }
+
+#[test]
+fn locale_restores_service_after_rolling_back_a_failed_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let component = root
+        .path()
+        .join("6.0.0.39")
+        .join(install::MISMART_SHARE_REL);
+    fs::create_dir_all(&component).unwrap();
+    let file = component.join(locale::TARGET_DLL);
+    let before = crate::infra::bytes::utf16z(r"Control Panel\International\Geo");
+    fs::write(&file, &before).unwrap();
+    crate::infra::service::simulate_failed_restart(|| {
+        // 手动管理进程时不应消耗服务的第一次启动。
+        apply_locale(Some(file.clone()), "JP", true, true).unwrap();
+        let before_change = fs::read(&file).unwrap();
+        let err = revert_locale(Some(file.clone()), true, false).unwrap_err();
+        assert!(format!("{err:#}").contains("模拟启动失败"));
+        assert_eq!(fs::read(&file).unwrap(), before_change);
+        let status = locale::current_state(&file).unwrap();
+        assert_eq!(status.state, crate::patches::PatchState::Applied);
+        assert!(status.detail.contains("当前用户=JP，系统服务=JP"));
+    });
+    revert_locale(Some(file.clone()), true, true).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), before);
+}

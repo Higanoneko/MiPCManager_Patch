@@ -83,13 +83,20 @@ impl FileChange {
         Ok(())
     }
 
-    fn prepare(&self) -> Result<()> {
+    fn prepare(&self, create_backup: bool) -> Result<()> {
         self.check(&self.before)?;
         let path = if self.backup.is_some() {
             // 原始备份在预检之后消失时，禁止拿当前已打补丁的文件补建备份。
             backup_path(&self.path)
-        } else {
+        } else if create_backup {
             ensure_backup(&self.path)?
+        } else {
+            ensure!(
+                !backup_path(&self.path).try_exists()?,
+                "预检后出现新备份，已停止操作：{}",
+                self.path.display()
+            );
+            return Ok(());
         };
         ensure!(
             read(&path)? == self.backup().unwrap_or(&self.before),
@@ -143,15 +150,10 @@ impl<T> FilePlan<T> {
 
     /// 在文件校验后执行注册表等最后步骤。调用方负责最后步骤自身的回滚。
     pub fn commit_with<R>(&self, finish: impl FnOnce() -> Result<R>) -> Result<R> {
-        if !self.changed() && !self.backup_unchanged {
-            for change in &self.changes {
-                change.check(&change.before)?;
-            }
-            return finish();
-        }
-        // 成组备份，包括同组中本次无需变动的文件，避免后续缺失部分备份。
+        // 有文件变化时成组备份。只改配置时也核对原件，避免接受预检后被替换的备份。
+        let create_backup = self.changed() || self.backup_unchanged;
         for change in &self.changes {
-            change.prepare()?;
+            change.prepare(create_backup)?;
         }
 
         let mut written = Vec::new();
