@@ -116,6 +116,8 @@ mod tests {
         assert!(!CHECK.contains('"'));
         assert!(arguments().len() < 8192);
         let mock = r#"
+$null = [System.ServiceProcess.ServiceController]
+$null = [System.Management.ManagementObjectSearcher]
 $null = [scriptblock]::Create($env:MIPCM_TEST_SCRIPT)
 $null = [scriptblock]::Create($env:MIPCM_TEST_ACTION)
 foreach ($text in @(

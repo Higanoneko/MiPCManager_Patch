@@ -264,3 +264,37 @@ fn cleanup_removes_only_known_tasks_and_valid_recovery_files() {
         "external data"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn offline_logon_action_rechecks_account_state_before_restart() {
+    let (_, body) = include_str!("logon.ps1")
+        .split_once("function Invoke-ContinuityCheck")
+        .unwrap();
+    let (body, _) = body.split_once("# Task entry").unwrap();
+    let fixture = include_str!("tests/logon_mock.ps1");
+    let script = format!("function Invoke-ContinuityCheck{body}\n{fixture}");
+    let result = crate::infra::powershell::run_powershell(&script).unwrap();
+    assert_eq!(
+        result.trim(),
+        "StopService dist_service,StopService micont_service,StartService micont_service,StartService dist_service"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn login_task_requires_matching_owner_action_and_trigger() {
+    let (_, body) = include_str!("task.ps1")
+        .split_once("function Test-ContinuityIdentity")
+        .unwrap();
+    let (helpers, _) = body.split_once("$scheduler =").unwrap();
+    let fixture = include_str!("tests/task_mock.ps1");
+    let result = crate::infra::powershell::run_powershell(&format!(
+        "function Test-ContinuityIdentity{helpers}\n{fixture}"
+    ))
+    .unwrap();
+    assert_eq!(
+        result.lines().collect::<Vec<_>>(),
+        ["True", "False", "False", "False"]
+    );
+}

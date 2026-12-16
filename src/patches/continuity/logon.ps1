@@ -1,5 +1,6 @@
 # MiPCM Patch: fixed logon check. No package, file path or command is supplied by the task caller.
 $ErrorActionPreference = 'Stop'
+[void][Reflection.Assembly]::Load('System.ServiceProcess, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
 $names = @('micont_service', 'dist_service', 'DistributedService', 'handoff_service')
 
 function Get-ContinuityServices {
