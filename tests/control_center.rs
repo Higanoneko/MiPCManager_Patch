@@ -181,3 +181,72 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
     fs::write(&old_file, &original).unwrap();
     assert!(ops::apply_control_center(Some(old_file), true).is_err());
 }
+
+/// 仅用调试版 CLI 和临时样本；发行版带有管理员清单，不参与子进程测试。
+#[cfg(all(feature = "cli", debug_assertions))]
+mod cli {
+    use super::*;
+
+    fn run(target: &Path, feature: &str, action: &str, extra: &[&str], success: bool) -> String {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_MiPCM_CLI"));
+        command
+            .current_dir(target.parent().unwrap())
+            .env("MIPCM_NO_ELEVATE", "1")
+            .args([feature, action, "--dll"])
+            .arg(target);
+        if action != "status" {
+            command.arg("--no-kill");
+            if feature == "locale" {
+                command.arg("--no-registry");
+            }
+        }
+        let output = command.args(extra).output().unwrap();
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), success, "{text}");
+        text
+    }
+
+    #[test]
+    fn v6_control_center_and_region_are_independent_and_reversible() {
+        let root = tempfile::tempdir().unwrap();
+        let version = root.path().join("含空格的测试 目录").join("6.0.2.30");
+        let component = version.join("MiSmartShare");
+        fs::create_dir_all(&component).unwrap();
+        let control = fixture(&version, "x64", false);
+        let original = fs::read(&control).unwrap();
+        let region = component.join("micont_rtm.dll");
+        let geo = mipcmanager_patch::infra::bytes::utf16z(r"Control Panel\International\Geo");
+        fs::write(&region, &geo).unwrap();
+
+        assert!(run(&control, "control-center", "status", &[], true).contains("0/6"));
+        assert!(!install::backup_path(&control).exists());
+        run(&control, "control-center", "apply", &[], true);
+        let patched = fs::read(&control).unwrap();
+        assert_ne!(patched, original);
+        assert_eq!(fs::read(&region).unwrap(), geo);
+        run(&control, "control-center", "apply", &[], true);
+        assert!(run(&control, "control-center", "status", &[], true).contains("6/6"));
+
+        run(&region, "locale", "apply", &["--region", "12"], false);
+        assert!(!install::backup_path(&region).exists());
+        run(&region, "locale", "apply", &["--region", "cn"], true);
+        let region_after = fs::read(&region).unwrap();
+        assert_ne!(region_after, geo);
+        assert_eq!(fs::read(&control).unwrap(), patched);
+        run(&region, "locale", "apply", &["--region", "jp"], true);
+        assert_eq!(fs::read(&region).unwrap(), region_after);
+        run(&control, "control-center", "revert", &[], true);
+        assert_eq!(fs::read(&control).unwrap(), original);
+        assert_eq!(fs::read(&region).unwrap(), region_after);
+        run(&region, "locale", "revert", &[], true);
+        assert_eq!(fs::read(&region).unwrap(), geo);
+        assert_eq!(fs::read(install::backup_path(&control)).unwrap(), original);
+        assert_eq!(fs::read(install::backup_path(&region)).unwrap(), geo);
+        assert!(!version.join("msimg32.dll").exists());
+        assert!(!component.join("msimg32.dll").exists());
+    }
+}
