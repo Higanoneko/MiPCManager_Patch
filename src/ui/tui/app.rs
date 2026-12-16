@@ -72,6 +72,7 @@ enum PatchRow {
     Hotkey,
     Audio,
     Device,
+    LegacyRestore,
     Xiaoai,
 }
 
@@ -83,9 +84,14 @@ impl PatchRow {
             PatchRow::Camera,
             PatchRow::Hotkey,
             PatchRow::Audio,
-            PatchRow::Device,
             PatchRow::Xiaoai,
         ];
+        let (legacy, restore) = ops::legacy_device_options();
+        if legacy {
+            rows.insert(rows.len() - 1, PatchRow::Device);
+        } else if restore {
+            rows.insert(rows.len() - 1, PatchRow::LegacyRestore);
+        }
         if ops::control_center_available() {
             rows.insert(1, PatchRow::ControlCenter);
         }
@@ -102,6 +108,7 @@ impl PatchRow {
             PatchRow::Camera => i18n::tr("patch.camera.detail", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.detail", lang),
             PatchRow::Audio => i18n::tr("patch.audio.detail", lang),
+            PatchRow::LegacyRestore => i18n::tr("patch.legacy.restore", lang),
             PatchRow::Device => i18n::tr("patch.device.detail", lang),
             PatchRow::Xiaoai => i18n::tr("patch.xiaoai.detail", lang),
         }
@@ -114,6 +121,7 @@ impl PatchRow {
             PatchRow::Camera => i18n::tr("patch.camera.desc", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.desc", lang),
             PatchRow::Audio => i18n::tr("patch.audio.desc", lang),
+            PatchRow::LegacyRestore => i18n::tr("patch.legacy.restore.desc", lang),
             PatchRow::Device => i18n::tr("patch.device.desc", lang),
             PatchRow::Xiaoai => i18n::tr("patch.xiaoai.desc", lang),
         }
@@ -121,6 +129,7 @@ impl PatchRow {
 
     fn btn_labels(&self, lang: Lang) -> Vec<String> {
         match self {
+            PatchRow::LegacyRestore => vec![i18n::tr("btn.revert", lang).to_owned()],
             PatchRow::Audio => vec![
                 i18n::tr("btn.wifi", lang).to_string(),
                 i18n::tr("btn.lan", lang).to_string(),
@@ -206,7 +215,7 @@ impl PatchRow {
                     ops::apply_device(&model, None, false)
                 });
             }
-            (PatchRow::Device, 1) => {
+            (PatchRow::Device, 1) | (PatchRow::LegacyRestore, 0) => {
                 let label = i18n::tr("tui.op.device.revert", lang).to_string();
                 spawn_op(tx.clone(), label, lang, || ops::revert_device(None, false));
             }

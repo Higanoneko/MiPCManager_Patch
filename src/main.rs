@@ -49,7 +49,7 @@ enum Command {
         #[command(subcommand)]
         action: AudioAction,
     },
-    /// 设备伪装（释放 msimg32.dll + 写入机型注册表）
+    /// 旧版设备伪装（6.0 仅保留还原，请改用 control-center）
     Device {
         #[command(subcommand)]
         action: DeviceAction,
@@ -147,7 +147,7 @@ enum AudioAction {
 
 #[derive(Subcommand, Clone)]
 enum DeviceAction {
-    /// 应用设备伪装
+    /// 应用旧版设备伪装（6.0 不适用）
     Apply {
         /// 机型代号（默认取 devicelist.yaml 首项）
         #[arg(long, default_value = devicelist::default_code())]

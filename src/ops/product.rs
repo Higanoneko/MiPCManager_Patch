@@ -128,14 +128,24 @@ pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();
     ensure_install_allowed(kind, manager_root.as_deref(), continuity_root.as_deref())?;
+    let legacy = pc_manager_installer::legacy_installer(installer);
     let pid = pc_manager_installer::launch_installer(installer)?;
-    Ok(vec![
-        format!("✓ 已启动{}安装包：{}", kind.label(), installer.display()),
+    let detail = if legacy {
         format!(
-            "  已在安装包同目录释放 {}、写入 SpoofDevice={}，注入并旁路 WinVersionMatch(需Win11) + MatchProduct*| PID: {pid}",
+            "  旧版安装兼容模式：{}，机型 {}",
             device::PROXY_DLL_NAME,
             devicelist::default_code()
+        )
+    } else {
+        "  普通启动，未部署设备代理或写入伪装机型。安装完成后可按需应用 6.0 控制中心适配。".into()
+    };
+    Ok(vec![
+        format!(
+            "✓ 已启动{}安装包：{} (PID {pid})",
+            kind.label(),
+            installer.display()
         ),
+        detail,
     ])
 }
 

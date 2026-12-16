@@ -49,6 +49,9 @@ fn main() {
 fn refresh(app: &AppWindow) {
     let full = ops::full_features_available();
     app.set_full_features(full);
+    let (legacy, restore) = ops::legacy_device_options();
+    app.set_legacy_device_supported(legacy);
+    app.set_legacy_device_restore(restore);
     app.set_xiaoai_available(ops::xiaoai_available());
     app.set_control_center_supported(ops::control_center_available());
     app.set_camera_supported(ops::camera_hook_available());

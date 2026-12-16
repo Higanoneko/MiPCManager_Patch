@@ -16,11 +16,33 @@ const REG_VALUE: &str = "SpoofDevice";
 // 机型代号与名称由 `crate::devicelist` 的 devicelist.yaml 统一维护；
 // 本模块只负责写入用户选定（或自定义）的代号。
 
-/// 应用设备伪装：释放代理 DLL 到版本目录，并写入注册表机型。
-pub fn apply(version_dir: &Path, model: &str) -> Result<()> {
+pub fn supported(dir: &Path) -> bool {
+    let version = if dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(install::MISMART_SHARE_REL))
+    {
+        dir.parent().unwrap_or(dir)
+    } else {
+        dir
+    };
+    !install::is_v6_or_newer(version)
+        && !version.join(install::MISMART_SHARE_REL).is_dir()
+        && !version.join("XiaomiPCManager.dll").is_file()
+}
+
+pub(crate) fn validate_target(dir: &Path, model: &str) -> Result<()> {
+    if !supported(dir) {
+        bail!("6.0 已停用设备伪装。请使用 control-center apply 进行控制中心适配。");
+    }
     if model.trim().is_empty() {
         bail!("机型代号不能为空");
     }
+    Ok(())
+}
+
+/// 应用设备伪装：释放代理 DLL 到版本目录，并写入注册表机型。
+pub fn apply(version_dir: &Path, model: &str) -> Result<()> {
+    validate_target(version_dir, model)?;
     deploy_proxy(version_dir)?;
     set_registry(model.trim())?;
     Ok(())

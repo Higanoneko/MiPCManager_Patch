@@ -30,6 +30,8 @@ export component AppWindow inherits Window {
     in-out property <bool> downloading: false;
     in-out property <bool> xiaoai-busy: false;
     in-out property <bool> control-center-supported: false;
+    in-out property <bool> legacy-device-supported: false;
+    in-out property <bool> legacy-device-restore: false;
     in-out property <bool> camera-supported: true;
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
@@ -223,7 +225,22 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            HorizontalLayout {
+                            if root.legacy-device-restore: HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: root.tr("patch.legacy.restore");
+                                    vertical-alignment: center;
+                                    font-size: 16px;
+                                }
+                                Button {
+                                    height: 30px;
+                                    width: 80px;
+                                    text: root.tr("btn.revert");
+                                    clicked => { root.revert-device(); }
+                                }
+                            }
+
+                            if root.legacy-device-supported: HorizontalLayout {
                                 spacing: 10px;
                                 Text {
                                     text: root.tr("patch.device");

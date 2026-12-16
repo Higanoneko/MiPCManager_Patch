@@ -14,6 +14,15 @@ pub fn full_features_available() -> bool {
     install::find_install_root().is_some()
 }
 
+/// 只在旧版管家上提供机型选择。6.0 若残留本工具的旧代理，仅提供还原。
+pub fn legacy_device_options() -> (bool, bool) {
+    let Ok(dir) = super::resolve_full_version_dir() else {
+        return (false, false);
+    };
+    let supported = device::supported(&dir);
+    (supported, !supported && device::proxy_is_current(&dir))
+}
+
 /// 是否探测到任一版本的超级小爱。
 pub fn xiaoai_available() -> bool {
     install::find_xiaoai_root()
@@ -127,6 +136,12 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>) {
                 "     Wi-Fi 本地路由: {}",
                 audio::wifi_route_state(&component)
             ));
+            if !device::supported(&version) {
+                if device::proxy_is_current(&version) {
+                    out.push("  检测到旧机型代理，可用 device revert 还原。".into());
+                }
+                return;
+            }
             out.push("  -- 设备伪装（版本目录） --".to_string());
             let (dll_ok, model) = device::current_state(&version);
             out.push(format!(

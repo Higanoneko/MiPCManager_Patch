@@ -7,7 +7,7 @@ use crate::{i18n, infra::powershell::system_powershell_path};
 
 /// 安装包所属产品。
 ///
-/// - `XiaomiPcManager`：完整版小米电脑管家，支持全部补丁（含设备伪装）。
+/// - `XiaomiPcManager`：完整版小米电脑管家，6.0 不再使用机型伪装。
 /// - `PcContinuity`：小米互联 / 互联互通，仅支持地区伪装。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallerKind {
@@ -16,10 +16,6 @@ pub enum InstallerKind {
 }
 
 impl InstallerKind {
-    pub fn deploys_device_proxy(self) -> bool {
-        true
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             InstallerKind::XiaomiPcManager => "小米电脑管家 (XiaomiPCManager)",
@@ -68,7 +64,7 @@ pub fn classify_installer_filename(name: &str) -> Option<InstallerKind> {
     None
 }
 
-/// 判定安装包路径所属产品；无法识别时按小米电脑管家处理（沿用旧行为：部署代理）。
+/// 判定安装包路径所属产品；无法识别时按普通管家安装包处理。
 pub fn classify_installer(installer: &Path) -> InstallerKind {
     installer
         .file_name()
@@ -113,6 +109,29 @@ fn is_installer_filename(name: &str) -> bool {
     classify_installer_filename(name).is_some()
 }
 
+/// 只有明确识别的旧版管家、独立互联才继续使用旧流程。版本未知时普通启动。
+pub(crate) fn legacy_installer(installer: &Path) -> bool {
+    if classify_installer(installer) == InstallerKind::PcContinuity {
+        return true;
+    }
+    let name = installer
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let versions = name
+        .split(|ch: char| !ch.is_ascii_digit() && ch != '.')
+        .filter_map(super::parse_version)
+        .filter(|parts| parts.len() >= 3);
+    let mut legacy = false;
+    for version in versions {
+        if version[0] >= 6 {
+            return false;
+        }
+        legacy |= (1..=5).contains(&version[0]);
+    }
+    legacy
+}
+
 /// 在安装包同目录释放内嵌 `msimg32.dll`。
 pub fn prepare_installer(installer: &Path) -> Result<PathBuf> {
     if !installer.is_file() {
@@ -123,6 +142,9 @@ pub fn prepare_installer(installer: &Path) -> Result<PathBuf> {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
     if !is_exe {
         bail!("安装包必须是 .exe 文件：{}", installer.display());
+    }
+    if !legacy_installer(installer) {
+        bail!("6.0 和版本未知的电脑管家安装包无需设备伪装");
     }
     let parent = installer.parent().context("无法确定安装包所在目录")?;
     crate::patches::device::deploy_proxy(parent)
@@ -198,18 +220,26 @@ pub fn download_installer(url: &str, target_dir: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-/// 启动安装包，返回子进程 PID。
-///
-/// 小米互联安装器**不**导入 `msimg32.dll`。启动时会做两道门闸：
-/// 1. `CSetupHandler::WinVersionMatch` — 要求 CurrentBuildNumber >= 22000（Win11）
-/// 2. `BI_MatchProductModelPreload` — WMI 机型白名单
-///
-/// 流程：释放代理 → 写 SpoofDevice → 挂起启动 → 注入代理 → **旁路上述门闸** → 恢复主线程。
+/// 启动安装包，返回子进程 PID。6.0 无需写入旧机型或部署代理。
 pub fn launch_installer(installer: &Path) -> Result<u32> {
     let installer = installer
         .canonicalize()
         .with_context(|| format!("无法解析安装包路径 {}", installer.display()))?;
     let parent = installer.parent().context("无法确定安装包所在目录")?;
+    if !installer.is_file()
+        || !installer
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        bail!("请选择有效的 .exe 安装包");
+    }
+    if !legacy_installer(&installer) {
+        let child = Command::new(&installer)
+            .current_dir(parent)
+            .spawn()
+            .with_context(|| format!("无法启动安装包 {}", installer.display()))?;
+        return Ok(child.id());
+    }
     let proxy = parent.join(crate::patches::device::PROXY_DLL_NAME);
     let previous_proxy = match fs::read(&proxy) {
         Ok(bytes) => Some(bytes),
@@ -888,9 +918,13 @@ mod tests {
             classify_installer_filename("小米互联最新版本_1.1.2.36.txt"),
             None
         );
-        // 两类安装包都需要部署代理以绕过机型校验。
-        assert!(InstallerKind::PcContinuity.deploys_device_proxy());
-        assert!(InstallerKind::XiaomiPcManager.deploys_device_proxy());
+        assert!(legacy_installer(Path::new("HyperConnect_2.0.0.429.exe")));
+        assert!(legacy_installer(Path::new(
+            "PC_XiaomiPCManager_5.8.0.95.exe"
+        )));
+        assert!(!legacy_installer(Path::new(
+            "PC_XiaomiPCManager_6.0.0.39.exe"
+        )));
     }
 
     #[test]
@@ -1013,7 +1047,7 @@ mod tests {
     #[test]
     fn restores_existing_proxy_when_installer_fails_to_launch() {
         let dir = fixture_dir("launch_rollback");
-        let installer = dir.join("Broken_XiaomiPCManager_fixture.exe");
+        let installer = dir.join("Broken_XiaomiPCManager_5.8.0.95_fixture.exe");
         let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
         fs::write(&installer, b"not a Windows executable").unwrap();
         fs::write(&proxy, b"original proxy").unwrap();
@@ -1035,7 +1069,7 @@ mod tests {
     #[test]
     fn restores_existing_proxy_when_proxy_deployment_fails() {
         let dir = fixture_dir("deploy_rollback");
-        let installer = dir.join("Broken_XiaomiPCManager_fixture.exe");
+        let installer = dir.join("Broken_XiaomiPCManager_5.8.0.95_fixture.exe");
         let proxy = dir.join(crate::patches::device::PROXY_DLL_NAME);
         let backup = crate::install::backup_path(&proxy);
         let temporary = dir.join("msimg32.dll.patch.tmp");
@@ -1121,5 +1155,23 @@ mod tests {
             "缺少 WinVersionMatch 入口：{rvas:x?}"
         );
         assert_eq!(rvas.len(), 3, "应正好定位 3 个旁路点：{rvas:x?}");
+    }
+
+    #[test]
+    fn version_six_installer_never_prepares_a_legacy_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "PC_XiaomiPCManager_stable_6.0.2.30_abc.exe",
+            "XiaomiPCManagerInstaller.exe",
+        ] {
+            let installer = dir.path().join(name);
+            fs::write(&installer, b"not an installer").unwrap();
+            assert!(prepare_installer(&installer).is_err());
+            assert!(!dir.path().join("msimg32.dll").exists());
+            assert_eq!(
+                crate::patches::device::try_current_spoof_model().unwrap(),
+                None
+            );
+        }
     }
 }

@@ -244,9 +244,8 @@ pub fn revert_audio(dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> 
 // ===================== 设备伪装 =====================
 
 pub fn apply_device(model: &str, dir: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    // msimg32.dll 代理由主程序加载，必须与 XiaomiPCManager.exe 同在版本目录，
-    // 不能随 6.0 的组件一起放进 MiSmartShare。
     let dir = resolve_full_version_dir_or(dir)?;
+    device::validate_target(&dir, model)?;
     let mut log = Vec::new();
     run_patch(
         &PatchOp {

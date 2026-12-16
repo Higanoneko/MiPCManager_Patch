@@ -165,3 +165,17 @@ fn hotkey_resolution_handles_version_root_and_mismartshare() {
     assert_eq!(hotkey_file_for_version(&v_nested), Some(nested_js));
     fs::remove_dir_all(root_nested).unwrap();
 }
+
+#[test]
+fn v6_rejects_legacy_devices_before_writing_anything() {
+    let root = tempfile::tempdir().unwrap();
+    let version = root.path().join("6.0.0.39");
+    let component = version.join(install::MISMART_SHARE_REL);
+    fs::create_dir_all(&component).unwrap();
+    for dir in [&version, &component] {
+        let err = apply_device("TM2430", Some(dir.to_owned()), true).unwrap_err();
+        assert!(format!("{err:#}").contains("control-center"));
+        assert!(!dir.join(device::PROXY_DLL_NAME).exists());
+        assert_eq!(device::try_current_spoof_model().unwrap(), None);
+    }
+}
