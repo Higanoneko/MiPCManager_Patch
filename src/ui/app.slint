@@ -31,6 +31,9 @@ export component AppWindow inherits Window {
     in-out property <length> log-viewport-y: 0px;
     in-out property <bool> busy: false;
     in-out property <string> operation-label;
+    in property <bool> continuity-available;
+    in-out property <bool> restart-continuity: true;
+    in-out property <bool> logon-guard: true;
     in-out property <bool> control-center-supported: false;
     in-out property <bool> legacy-device-supported: false;
     in-out property <bool> legacy-device-restore: false;
@@ -54,6 +57,8 @@ export component AppWindow inherits Window {
     pure callback tr(string) -> string;
 
     callback refresh();
+    callback apply-continuity(bool, bool);
+    callback revert-continuity(bool);
     callback apply-control-center();
     callback revert-control-center();
     callback apply-locale(string);
@@ -256,6 +261,45 @@ export component AppWindow inherits Window {
                                         width: 80px;
                                         text: root.tr("btn.revert");
                                         clicked => { root.revert-locale(); }
+                                    }
+                                }
+                            }
+
+                            if root.continuity-available: HorizontalLayout {
+                                spacing: 7px;
+                                Text {
+                                    text: root.tr("patch.continuity");
+                                    font-size: 16px;
+                                    vertical-alignment: center;
+                                    min-width: 90px;
+                                }
+                                CheckBox {
+                                    enabled: !root.busy;
+                                    checked <=> root.restart-continuity;
+                                    text: root.tr("continuity.restart");
+                                }
+                                CheckBox {
+                                    enabled: !root.busy;
+                                    checked <=> root.logon-guard;
+                                    text: root.tr("continuity.guard");
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        enabled: !root.busy;
+                                        primary: true;
+                                        text: root.tr("btn.apply");
+                                        clicked => { root.apply-continuity(root.restart-continuity, root.logon-guard); }
+                                    }
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        enabled: !root.busy;
+                                        text: root.tr("btn.revert");
+                                        clicked => { root.revert-continuity(root.restart-continuity); }
                                     }
                                 }
                             }

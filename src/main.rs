@@ -23,6 +23,11 @@ enum Command {
         #[command(subcommand)]
         action: PatchAction,
     },
+    /// 局域网互联服务启动顺序与登录检查
+    Continuity {
+        #[command(subcommand)]
+        action: ContinuityAction,
+    },
     /// 互联地区（6.0 跨地区剪贴板及旧版地区兼容）
     Locale {
         #[command(subcommand)]
@@ -72,6 +77,37 @@ enum Command {
     Uninstall {
         #[command(subcommand)]
         action: UninstallAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ContinuityAction {
+    /// 只读检查服务配置和当前进程的登录状态
+    Status {
+        /// 安装根目录（保存服务恢复记录）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// 配置延迟启动和依赖，默认重启正在运行的服务并启用当前用户登录检查
+    Apply {
+        /// 安装根目录（保存服务恢复记录）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 跳过本次服务重启，登录检查由 --no-logon-guard 单独控制
+        #[arg(long)]
+        no_restart: bool,
+        /// 不注册登录检查，移除本次安装已创建的检查任务
+        #[arg(long)]
+        no_logon_guard: bool,
+    },
+    /// 还原本工具改动的服务配置并删除对应登录检查
+    Revert {
+        /// 原安装根目录
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 跳过本次服务重启
+        #[arg(long)]
+        no_restart: bool,
     },
 }
 
@@ -223,6 +259,9 @@ fn main() {
         cli.command,
         Some(
             Command::Status
+                | Command::Continuity {
+                    action: ContinuityAction::Status { .. }
+                }
                 | Command::ControlCenter {
                     action: PatchAction::Status { .. }
                 }
@@ -261,6 +300,20 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
     match cmd {
         Command::Status => {
             print_log(ops::status_lines());
+            Ok(())
+        }
+        Command::Continuity { action } => {
+            print_log(match action {
+                ContinuityAction::Status { dir } => ops::continuity_status(dir)?,
+                ContinuityAction::Apply {
+                    dir,
+                    no_restart,
+                    no_logon_guard,
+                } => ops::apply_continuity(dir, no_restart, !no_logon_guard)?,
+                ContinuityAction::Revert { dir, no_restart } => {
+                    ops::revert_continuity(dir, no_restart)?
+                }
+            });
             Ok(())
         }
         Command::ControlCenter { action } => {
@@ -565,6 +618,41 @@ fn prompt(msg: &str) -> Result<String> {
 #[cfg(test)]
 mod install_routing_tests {
     use super::*;
+
+    #[test]
+    fn continuity_cli_keeps_restart_and_logon_policy_independent() {
+        for args in [
+            vec![],
+            vec!["--no-restart"],
+            vec!["--no-logon-guard"],
+            vec!["--no-restart", "--no-logon-guard"],
+        ] {
+            let cli = Cli::try_parse_from(
+                ["MiPCM_CLI", "continuity", "apply", "--dir", "fixture"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .unwrap();
+            let Some(Command::Continuity {
+                action:
+                    ContinuityAction::Apply {
+                        dir,
+                        no_restart,
+                        no_logon_guard,
+                    },
+            }) = cli.command
+            else {
+                panic!("expected continuity apply")
+            };
+            assert_eq!(dir.as_deref(), Some(Path::new("fixture")));
+            assert_eq!(no_restart, args.contains(&"--no-restart"));
+            assert_eq!(no_logon_guard, args.contains(&"--no-logon-guard"));
+        }
+        assert!(
+            Cli::try_parse_from(["MiPCM_CLI", "continuity", "status", "--no-restart"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["MiPCM_CLI", "continuity", "revert", "--no-restart"]).is_ok());
+    }
 
     #[test]
     fn installer_selection_is_explicit_and_cancellable_for_both_families() {

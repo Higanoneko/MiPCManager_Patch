@@ -99,6 +99,12 @@ tr_table!(tr_zh, {
 
     // ── 补丁标签 ──
     "patch.locale" => "互联地区",
+    "patch.continuity" => "局域网互联",
+    "patch.continuity.desc" => "调整服务启动顺序，修复开机后无法发现手机的问题",
+    "continuity.restart" => "本次重启服务",
+    "continuity.guard" => "登录后自检",
+    "op.continuity.apply" => "局域网互联 · 应用",
+    "op.continuity.revert" => "局域网互联 · 还原",
     "patch.control" => "功能解锁",
     "patch.control.hint" => "控制中心的字幕转录、AI 降噪等，不修改机型",
     "patch.control.detail" => "控制中心功能解锁 (XiaomiPCManager.dll)",
@@ -387,6 +393,12 @@ tr_table!(tr_en, {
 
     // ── 补丁标签 ──
     "patch.locale" => "Region",
+    "patch.continuity" => "LAN Discovery",
+    "patch.continuity.desc" => "Start services in order to restore phone discovery after boot.",
+    "continuity.restart" => "Restart services",
+    "continuity.guard" => "Check at logon",
+    "op.continuity.apply" => "LAN discovery · Apply",
+    "op.continuity.revert" => "LAN discovery · Revert",
     "patch.control" => "Unlock Features",
     "patch.control.hint" => "Control Center · keeps your device model",
     "patch.control.detail" => "Unlock Control Center features (XiaomiPCManager.dll)",

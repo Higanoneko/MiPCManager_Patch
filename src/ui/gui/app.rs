@@ -68,6 +68,7 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_legacy_device_supported(features.device == ops::DeviceSupport::Legacy);
     app.set_legacy_device_restore(features.device == ops::DeviceSupport::RestoreOnly);
     app.set_xiaoai_available(features.xiaoai);
+    app.set_continuity_available(features.continuity);
     app.set_control_center_supported(features.control_center);
     app.set_camera_supported(features.camera);
     app.set_status_text(status.lines.join("\n").into());
@@ -197,6 +198,26 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
     app.on_revert_device(bind("gui.op.device.revert", || {
         ops::revert_device(None, false)
     }));
+    app.on_apply_continuity({
+        let weak = app_weak.clone();
+        move |restart, guard| {
+            if let Some(app) = weak.upgrade() {
+                run_patch(&app, i18n::tr("op.continuity.apply", lang), move || {
+                    ops::apply_continuity(None, !restart, guard)
+                });
+            }
+        }
+    });
+    app.on_revert_continuity({
+        let weak = app_weak.clone();
+        move |restart| {
+            if let Some(app) = weak.upgrade() {
+                run_patch(&app, i18n::tr("op.continuity.revert", lang), move || {
+                    ops::revert_continuity(None, !restart)
+                });
+            }
+        }
+    });
     app.on_apply_control_center(bind("op.control.apply", || {
         ops::apply_control_center(None, false)
     }));

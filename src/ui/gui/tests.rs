@@ -69,6 +69,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.show().unwrap();
         let mut features = ops::Features {
             manager: true,
+            continuity: true,
             control_center: true,
             xiaoai: true,
             ..Default::default()
@@ -103,6 +104,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                     "    未应用 · 字幕转录",
                     "    未应用 · NFC 分享",
                     "    未应用 · 控制中心智能跟踪入口",
+                    "  局域网互联：启动配置 0/3 项就绪，运行中",
                     "  鼠标快捷键: 未应用",
                     "  -- 音频流转广播模式 --",
                     "     MiPCAudio.exe: 无线 (WiFi)",
@@ -118,6 +120,8 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             },
         );
         assert!(app.get_control_center_supported());
+        assert!(app.get_continuity_available());
+        assert!(app.get_restart_continuity() && app.get_logon_guard());
         assert!(!app.get_legacy_device_supported());
         assert!(!app.get_camera_supported());
         assert_eq!(app.get_region(), "CN");
@@ -137,6 +141,8 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.invoke_cancel_uninstall();
         assert!(!app.get_show_confirm());
         assert!(app.get_confirm_desc().is_empty());
+        app.set_restart_continuity(false);
+        app.set_logon_guard(false);
         features.device = ops::DeviceSupport::RestoreOnly;
         show_status(
             &app,
@@ -146,6 +152,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             },
         );
         assert!(app.get_legacy_device_restore());
+        assert!(!app.get_restart_continuity() && !app.get_logon_guard());
         snapshot(&app, &format!("restore-{name}"));
         assert!(!app.get_legacy_device_supported());
         features.device = ops::DeviceSupport::Legacy;
@@ -163,6 +170,25 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(app.get_legacy_device_supported());
         assert!(app.get_camera_supported());
         snapshot(&app, &format!("legacy-{name}"));
+        show_status(
+            &app,
+            ops::InstallationStatus {
+                features: ops::Features {
+                    continuity: true,
+                    ..Default::default()
+                },
+                lines: vec![
+                    "HyperConnect 2.0.0.429".into(),
+                    "局域网互联：启动配置 1/1 项就绪".into(),
+                ],
+                ..Default::default()
+            },
+        );
+        assert!(app.get_continuity_available());
+        assert!(!app.get_full_features());
+        snapshot(&app, &format!("standalone-{name}"));
+        show_status(&app, ops::InstallationStatus::default());
+        assert!(!app.get_continuity_available());
         app.invoke_apply_locale("日本".into());
         assert_eq!(app.get_last_error(), i18n::tr("region.invalid", lang));
         assert!(!app.get_busy());

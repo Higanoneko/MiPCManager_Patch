@@ -65,6 +65,7 @@ impl Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PatchRow {
     Locale,
+    Continuity,
     ControlCenter,
     Camera,
     Hotkey,
@@ -77,6 +78,9 @@ enum PatchRow {
 impl PatchRow {
     fn available(features: ops::Features) -> Vec<PatchRow> {
         let mut rows = vec![Self::Locale];
+        if features.continuity {
+            rows.push(Self::Continuity);
+        }
         if features.control_center {
             rows.push(Self::ControlCenter);
         }
@@ -100,6 +104,7 @@ impl PatchRow {
     fn label(&self, lang: Lang) -> &'static str {
         match self {
             PatchRow::Locale => i18n::tr("patch.locale.detail", lang),
+            PatchRow::Continuity => i18n::tr("patch.continuity", lang),
             PatchRow::ControlCenter => i18n::tr("patch.control.detail", lang),
             PatchRow::Camera => i18n::tr("patch.camera.detail", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.detail", lang),
@@ -113,6 +118,7 @@ impl PatchRow {
     fn desc(&self, lang: Lang) -> &'static str {
         match self {
             PatchRow::Locale => i18n::tr("patch.locale.desc", lang),
+            PatchRow::Continuity => i18n::tr("patch.continuity.desc", lang),
             PatchRow::ControlCenter => i18n::tr("patch.control.desc", lang),
             PatchRow::Camera => i18n::tr("patch.camera.desc", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.desc", lang),
@@ -149,6 +155,19 @@ impl PatchRow {
             (PatchRow::Locale, 1) => {
                 let label = i18n::tr("tui.op.locale.revert", lang).to_string();
                 app.start_operation(label, || ops::revert_locale(None, true, false));
+            }
+            (PatchRow::Continuity, 0) => {
+                let no_restart = !app.restart_continuity;
+                let guard = app.logon_guard;
+                app.start_operation(i18n::tr("op.continuity.apply", lang).into(), move || {
+                    ops::apply_continuity(None, no_restart, guard)
+                });
+            }
+            (PatchRow::Continuity, 1) => {
+                let no_restart = !app.restart_continuity;
+                app.start_operation(i18n::tr("op.continuity.revert", lang).into(), move || {
+                    ops::revert_continuity(None, no_restart)
+                });
             }
             (PatchRow::ControlCenter, 0) => {
                 app.start_operation(i18n::tr("op.control.apply", lang).into(), || {
@@ -253,6 +272,8 @@ pub struct App {
     uninstall_idx: usize,
     log_offset: usize,
 
+    restart_continuity: bool,
+    logon_guard: bool,
     region: String,
     device_preset_idx: usize,
     custom_device_model: Option<String>,
@@ -281,6 +302,8 @@ impl App {
             install_idx: 0,
             uninstall_idx: 0,
             log_offset: 0,
+            restart_continuity: true,
+            logon_guard: true,
             region: "CN".into(),
             device_preset_idx: 0,
             custom_device_model: None,
@@ -456,6 +479,12 @@ impl App {
             KeyCode::Enter => {
                 let patch = self.rows[self.patch_idx];
                 patch.btn_execute(self.patch_btn_idx, self);
+            }
+            KeyCode::Char('n' | 'N') if self.rows[self.patch_idx] == PatchRow::Continuity => {
+                self.restart_continuity = !self.restart_continuity;
+            }
+            KeyCode::Char('g' | 'G') if self.rows[self.patch_idx] == PatchRow::Continuity => {
+                self.logon_guard = !self.logon_guard;
             }
             KeyCode::Char('m') | KeyCode::Char('M') => self.cycle_preset(),
             KeyCode::Char('c') | KeyCode::Char('C') => {
@@ -798,6 +827,19 @@ impl App {
 
         let extra = if is_sel {
             match patch {
+                PatchRow::Continuity => {
+                    let checked = |flag| if flag { "[x]" } else { "[ ]" };
+                    vec![Line::from(Span::styled(
+                        format!(
+                            "  N {} {}   G {} {}",
+                            checked(self.restart_continuity),
+                            i18n::tr("continuity.restart", lang),
+                            checked(self.logon_guard),
+                            i18n::tr("continuity.guard", lang)
+                        ),
+                        theme::item_hint(),
+                    ))]
+                }
                 PatchRow::Locale => vec![Line::from(Span::styled(
                     i18n::tr("region.shortcut", lang).replace("{region}", &self.region),
                     theme::item_hint(),
@@ -993,6 +1035,25 @@ mod tests {
             assert_eq!(rows.contains(&PatchRow::Camera), legacy);
             assert_eq!(rows.contains(&PatchRow::ControlCenter), !legacy);
         }
+    }
+
+    #[test]
+    fn standalone_continuity_supports_separate_restart_and_logon_toggles() {
+        let mut app = App::new(Lang::Zh, || ops::InstallationStatus {
+            features: ops::Features {
+                continuity: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(app.rows == [PatchRow::Locale, PatchRow::Continuity]);
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Char('g'));
+        assert!(app.restart_continuity && !app.logon_guard);
+        app.handle_key(KeyCode::Char('n'));
+        assert!(!app.restart_continuity && !app.logon_guard);
+        app.handle_key(KeyCode::Char('r'));
+        assert!(!app.restart_continuity && !app.logon_guard);
     }
 
     #[test]

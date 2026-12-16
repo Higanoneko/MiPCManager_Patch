@@ -33,6 +33,7 @@ pub enum DeviceSupport {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Features {
+    pub continuity: bool,
     pub manager: bool,
     pub control_center: bool,
     pub camera: bool,
@@ -51,6 +52,7 @@ impl Features {
         };
         Self {
             manager: true,
+            continuity: false,
             control_center: install::is_manager_60(version)
                 && version
                     .join(crate::patches::control_center::TARGET_DLL)
@@ -90,6 +92,9 @@ pub fn installation_status() -> InstallationStatus {
         out.push("未探测到安装目录（可用 --dll/--dir 手动指定）。".to_string());
         return status;
     }
+    let network_root =
+        super::continuity_root(None, manager_root.as_deref(), continuity_root.as_deref());
+    let has_product = manager_root.is_some() || continuity_root.is_some();
     if let Some(root) = manager_root {
         push_full_installation_status(&root, out, &mut status.features);
     }
@@ -97,7 +102,7 @@ pub fn installation_status() -> InstallationStatus {
         if !out.is_empty() {
             out.push(String::new());
         }
-        out.push("-- 小米互联 / 互联互通（HyperConnect / PcContinuity，仅地区伪装）--".to_string());
+        out.push("-- 小米互联 / 互联互通（HyperConnect / PcContinuity）--".to_string());
         out.push(format!("安装根目录：{}", root.display()));
         match install::latest_version_dir(&root) {
             Ok(version) => {
@@ -105,9 +110,18 @@ pub fn installation_status() -> InstallationStatus {
                 let component = install::component_dir(&version);
                 out.push(format!("组件目录：{}", component.display()));
                 push_locale_status(&component.join(locale::TARGET_DLL), out);
-                out.push("  其他功能：当前产品仅支持地区伪装".to_string());
             }
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
+        }
+    }
+    if has_product {
+        out.push(String::new());
+        match network_root.and_then(|root| crate::patches::continuity::current_state(&root)) {
+            Ok(network) => {
+                status.features.continuity = network.available;
+                out.extend(network.lines);
+            }
+            Err(error) => out.push(format!("局域网互联：无法读取状态（{error:#}）")),
         }
     }
     if let Some(root) = xiaoai_root {

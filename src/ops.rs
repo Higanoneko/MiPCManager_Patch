@@ -1,11 +1,13 @@
 //! 三端共用入口。解析路径和构建计划均只读，之后由 PatchOp 管理副作用。
 
+mod continuity;
 mod control_center;
 mod execution;
 mod product;
 mod status;
 mod targets;
 
+pub use continuity::*;
 pub use control_center::*;
 pub use execution::{PatchOp, run_patch};
 pub use product::*;

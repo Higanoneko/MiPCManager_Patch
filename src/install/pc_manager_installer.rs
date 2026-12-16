@@ -8,7 +8,7 @@ use crate::{i18n, infra::powershell::system_powershell_path};
 /// 安装包所属产品。
 ///
 /// - `XiaomiPcManager`：完整版小米电脑管家，6.0 不再使用机型伪装。
-/// - `PcContinuity`：小米互联 / 互联互通，仅支持地区伪装。
+/// - `PcContinuity`：小米互联 / 互联互通，支持地区设置和局域网互联修复。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallerKind {
     XiaomiPcManager,

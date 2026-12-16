@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// 默认安装根目录。
 pub const DEFAULT_INSTALL_ROOT: &str = r"C:\Program Files\MI\XiaomiPCManager";
-/// 旧版「互联互通」的默认安装根目录（暂时仅支持地区伪装）。
+/// 旧版「互联互通」的默认安装根目录。
 pub const DEFAULT_PC_CONTINUITY_ROOT: &str = r"C:\Program Files\MI\PcContinuity";
 /// 新版「互联互通 2.0」的默认安装根目录（HyperConnect）。
 pub const DEFAULT_HYPERCONNECT_ROOT: &str = r"C:\Program Files\MI\HyperConnect";
