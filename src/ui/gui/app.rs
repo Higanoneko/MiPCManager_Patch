@@ -17,10 +17,6 @@ fn main() {
 fn main() {
     elevate::ensure_elevated();
 
-    if let Some(message) = ops::close_all_on_startup() {
-        let _ = message;
-    }
-
     let lang = i18n::detect_lang();
 
     let app = AppWindow::new().unwrap();
@@ -320,14 +316,11 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
 
             let app_weak2 = app_weak.clone();
             std::thread::spawn(move || {
-                let result = (|| -> Result<PathBuf> {
-                    use mipcmanager_patch::install::pc_manager_installer;
-                    let dir = pc_manager_installer::patcher_dir()?;
-                    pc_manager_installer::download_installer(&url, &dir)
-                })();
-
+                let result = ops::download_manager(&url);
                 let _ = slint::invoke_from_event_loop(move || {
-                    let app = app_weak2.unwrap();
+                    let Some(app) = app_weak2.upgrade() else {
+                        return;
+                    };
                     app.set_downloading(false);
                     match result {
                         Ok(path) => {

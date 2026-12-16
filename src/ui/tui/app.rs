@@ -367,8 +367,7 @@ impl App {
                     if !model.is_empty() && input.target == PatchRow::Device {
                         self.custom_device_model = Some(model.clone());
                         self.log.push(
-                            i18n::tr("tui.log.model.set", self.lang)
-                                .replace("{model}", &model),
+                            i18n::tr("tui.log.model.set", self.lang).replace("{model}", &model),
                         );
                         self.log_scroll = self.log.len().saturating_sub(1);
                     }

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use mipcmanager_patch::{devicelist, elevate, i18n, install::pc_manager_installer, ops};
+use mipcmanager_patch::{devicelist, elevate, i18n, ops};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -206,13 +206,11 @@ impl From<ModeArg> for ops::BroadcastMode {
 }
 
 fn main() {
-    elevate::ensure_elevated();
-    let lang = i18n::detect_lang();
-    if let Some(message) = ops::close_all_on_startup() {
-        println!("{message}");
-    }
-
     let cli = Cli::parse();
+    if !matches!(cli.command, Some(Command::Status)) {
+        elevate::ensure_elevated();
+    }
+    let lang = i18n::detect_lang();
     let result = match cli.command {
         Some(cmd) => run(cmd, lang),
         #[cfg(feature = "cli")]
@@ -352,7 +350,7 @@ fn install_pc_manager(
     url: Option<String>,
     lang: i18n::Lang,
 ) -> Result<()> {
-    let patcher_dir = pc_manager_installer::patcher_dir()?;
+    let patcher_dir = ops::patcher_dir()?;
     let Some(installer) = choose_manager_installer(explicit, url.as_deref(), &patcher_dir, lang)?
     else {
         println!("{}", i18n::tr("cli.cancelled.install", lang));
@@ -387,13 +385,13 @@ fn choose_manager_installer(
             "{}",
             i18n::tr("cli.downloading", lang).replace("{path}", &patcher_dir.display().to_string())
         );
-        return pc_manager_installer::download_installer(url, patcher_dir).map(Some);
+        return ops::download_manager_installer(url, patcher_dir).map(Some);
     }
 
-    let candidates = pc_manager_installer::find_local_installers(patcher_dir)?;
+    let candidates = ops::manager_installers(patcher_dir)?;
     match candidates.as_slice() {
         [only] => {
-            let kind = pc_manager_installer::classify_installer(only);
+            let kind = ops::classify_installer(only);
             println!(
                 "{}",
                 i18n::tr("cli.found.installer", lang)
@@ -440,7 +438,7 @@ const INSTALLER_SOURCE_MENU: &[MenuEntry] = &[
 fn prompt_installer_candidate(candidates: &[PathBuf], lang: i18n::Lang) -> Result<Option<PathBuf>> {
     println!("{}", i18n::tr("cli.multiple.installers", lang));
     for (index, path) in candidates.iter().enumerate() {
-        let kind = pc_manager_installer::classify_installer(path);
+        let kind = ops::classify_installer(path);
         println!(
             "  {}) [{}] {}",
             index + 1,
@@ -483,7 +481,7 @@ fn prompt_installer_source(patcher_dir: &Path, lang: i18n::Lang) -> Result<Optio
                 i18n::tr("cli.downloading", lang)
                     .replace("{path}", &patcher_dir.display().to_string())
             );
-            pc_manager_installer::download_installer(&url, patcher_dir).map(Some)
+            ops::download_manager_installer(&url, patcher_dir).map(Some)
         }
         Some(InstallerSourceAction::SpecifyPath) => {
             let input = prompt(i18n::tr("cli.prompt.path", lang))?;

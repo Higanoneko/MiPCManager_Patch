@@ -6,13 +6,13 @@
 //! 来源 IP 与发现身份不一致，会立即 TEARDOWN。此时需在 Wi-Fi 子网上添加 metric=1
 //! 的持久路由，强制媒体会话走 Wi-Fi。
 
-use crate::infra::powershell::run_powershell;
-use crate::{infra, install};
-use anyhow::{Context, Result, anyhow, bail};
-use std::collections::BTreeMap;
-use std::fs;
-use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
+use crate::infra;
+use crate::install::{FileChange, FilePlan};
+use anyhow::{Result, ensure};
+use std::path::Path;
+
+mod route;
+pub use route::{apply_wifi_route, revert_wifi_route, wifi_route_state};
 
 // ── IfType 补丁（原 mipcaudio_lan）──────────────────────────────
 
@@ -82,357 +82,235 @@ pub struct FileOutcome {
     pub already: usize,
 }
 
-/// 对单个文件应用模式（处理它名下的所有站点）。返回是否有实际改动。
-fn patch_file(path: &Path, sites: &[&Site], mode: BroadcastMode) -> Result<FileOutcome> {
-    install::ensure_backup(path)?;
-    let mut data = std::fs::read(path)?;
-    let target = mode.iftype();
-    let mut outcome = FileOutcome::default();
+type Outcomes = Vec<(String, FileOutcome)>;
+
+fn locate(data: &[u8], site: &Site) -> Result<usize> {
+    infra::bytes::locate_single_byte(
+        data,
+        site.prefix,
+        site.suffix,
+        &[IFTYPE_WIFI, IFTYPE_ETHERNET],
+    )
+}
+
+fn target(dir: &Path, file: &str) -> Result<(FileChange, Vec<usize>)> {
+    let change = FileChange::read(&dir.join(file))?;
+    let sites = SITES.iter().filter(|s| s.file == file);
+    let mut indices = Vec::new();
     for site in sites {
-        let vi = infra::bytes::locate_single_byte(
-            &data,
-            site.prefix,
-            site.suffix,
-            &[IFTYPE_WIFI, IFTYPE_ETHERNET],
-        )?;
-        if data[vi] == target {
-            outcome.already += 1;
-        } else {
-            data[vi] = target;
-            outcome.patched += 1;
+        indices.push(locate(&change.after, site)?);
+    }
+    if let Some(original) = change.backup() {
+        // 与原件只允许在该文件自己的 IfType 字节上有差异。
+        let mut restored = change.after.clone();
+        for &index in &indices {
+            ensure!(
+                matches!(original.get(index), Some(&IFTYPE_WIFI | &IFTYPE_ETHERNET)),
+                "{file} 备份与当前版本不符"
+            );
+            restored[index] = original[index];
         }
+        ensure!(
+            original == restored,
+            "{file} 已被外部修改或升级，请先核对备份"
+        );
     }
-    if outcome.patched > 0 {
-        install::write_file_atomic(path, &data)?;
-    }
-    Ok(outcome)
+    Ok((change, indices))
 }
 
-/// 应用广播模式：把三处选择器统一为所选介质。`version_dir` 为安装的版本目录。
-pub fn apply(version_dir: &Path, mode: BroadcastMode) -> Result<Vec<(String, FileOutcome)>> {
-    // 按文件分组站点，每个文件只读写一次。
-    let mut by_file: BTreeMap<&str, Vec<&Site>> = BTreeMap::new();
-    for s in SITES {
-        by_file.entry(s.file).or_default().push(s);
-    }
+pub(crate) fn plan_apply(dir: &Path, mode: BroadcastMode) -> Result<FilePlan<Outcomes>> {
+    let mut changes = Vec::new();
     let mut results = Vec::new();
-    for (file, sites) in by_file {
-        let path = version_dir.join(file);
-        if !path.exists() {
-            bail!("未找到目标文件：{}", path.display());
-        }
-        let outcome = patch_file(&path, &sites, mode)?;
-        results.push((file.to_string(), outcome));
-    }
-    Ok(results)
-}
-
-/// 还原两个目标文件（从备份恢复出厂字节）。
-pub fn revert(version_dir: &Path) -> Result<()> {
     for file in [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME] {
-        let path = version_dir.join(file);
-        if path.exists() {
-            install::restore_backup(&path)?;
-        }
-    }
-    Ok(())
-}
-
-/// 读取当前各站点的介质状态，用于 status 展示。
-pub fn current_state(version_dir: &Path) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for s in SITES {
-        let path = version_dir.join(s.file);
-        let state = match std::fs::read(&path) {
-            Ok(data) => {
-                match infra::bytes::locate_single_byte(
-                    &data,
-                    s.prefix,
-                    s.suffix,
-                    &[IFTYPE_WIFI, IFTYPE_ETHERNET],
-                ) {
-                    Ok(vi) => match data[vi] {
-                        IFTYPE_WIFI => "无线(WiFi)".to_string(),
-                        IFTYPE_ETHERNET => "有线(LAN)".to_string(),
-                        other => format!("未知(0x{other:02X})"),
-                    },
-                    Err(e) => format!("未定位({e})"),
-                }
+        let (mut change, indices) = target(dir, file)?;
+        let mut outcome = FileOutcome::default();
+        for index in indices {
+            if change.after[index] == mode.iftype() {
+                outcome.already += 1;
+            } else {
+                change.after[index] = mode.iftype();
+                outcome.patched += 1;
             }
-            Err(_) => "文件不可读".to_string(),
-        };
-        out.push((s.file.to_string(), state));
-    }
-    out
-}
-
-// ── Wi-Fi 本地子网路由（原 audio_wifi_route）─────────────────────
-
-const WIFI_ROUTE_STATE_FILE: &str = ".mipcm_audio_wifi_route";
-const WIFI_ROUTE_METRIC: u32 = 1;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WifiSubnet {
-    interface_index: u32,
-    prefix: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RouteState {
-    interface_index: u32,
-    prefix: String,
-}
-
-/// 应用由本工具管理的 Wi-Fi 本地子网路由。
-///
-/// 返回值含义：
-/// - `Some(true)`：本次新建路由；
-/// - `Some(false)`：此前已有相同路由；
-/// - `None`：当前没有可用于媒体会话的 Wi-Fi IPv4 接口，因此未更改网络配置。
-pub fn apply_wifi_route(version_dir: &Path) -> Result<Option<bool>> {
-    let Some(subnet) = discover_wifi_subnet()? else {
-        return Ok(None);
-    };
-    let state_path = wifi_route_state_path(version_dir);
-
-    if let Some(existing) = read_wifi_route_state(&state_path)? {
-        if existing.interface_index == subnet.interface_index && existing.prefix == subnet.prefix {
-            return Ok(Some(false));
         }
-        remove_route(&existing)?;
-        remove_state_file(&state_path)?;
+        changes.push(change);
+        results.push((file.into(), outcome));
     }
+    Ok(FilePlan::new(changes, results).backup_unchanged())
+}
 
-    if !add_route(&subnet)? {
-        // 同一条路由可能是用户或先前版本手工创建的；没有状态文件时不接管它，
-        // 这样 `revert` 不会误删用户的网络配置。
-        return Ok(Some(false));
+pub fn apply(dir: &Path, mode: BroadcastMode) -> Result<Outcomes> {
+    plan_apply(dir, mode)?.commit()
+}
+
+pub(crate) fn plan_revert(dir: &Path) -> Result<FilePlan<()>> {
+    let mut files = Vec::new();
+    for file in [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME] {
+        ensure!(dir.join(file).is_file(), "目标文件 {file} 不存在");
+        ensure!(
+            crate::install::backup_path(&dir.join(file)).is_file(),
+            "缺少 {file} 备份文件"
+        );
     }
-    write_wifi_route_state(
-        &state_path,
-        &RouteState {
-            interface_index: subnet.interface_index,
-            prefix: subnet.prefix,
-        },
-    )?;
-    Ok(Some(true))
-}
-
-/// 仅删除本工具此前创建并记录的路由，不会触碰用户已有路由。
-pub fn revert_wifi_route(version_dir: &Path) -> Result<bool> {
-    let path = wifi_route_state_path(version_dir);
-    let Some(state) = read_wifi_route_state(&path)? else {
-        return Ok(false);
-    };
-    remove_route(&state)?;
-    remove_state_file(&path)?;
-    Ok(true)
-}
-
-/// 返回 Wi-Fi 路由状态的展示文本。
-pub fn wifi_route_state(version_dir: &Path) -> String {
-    match read_wifi_route_state(&wifi_route_state_path(version_dir)) {
-        Ok(Some(route)) => format!(
-            "已固定 Wi-Fi 本地路由（{}，接口 {}）",
-            route.prefix, route.interface_index
-        ),
-        Ok(None) => "未配置".to_string(),
-        Err(error) => format!("状态不可读（{error}）"),
+    for file in [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME] {
+        let (mut change, _) = target(dir, file)?;
+        change.restore()?;
+        files.push(change);
     }
+    Ok(FilePlan::new(files, ()))
 }
 
-fn discover_wifi_subnet() -> Result<Option<WifiSubnet>> {
-    // `InterfaceType` 是 IANA IfType：71 = IEEE 802.11。使用数值而非本地化名称。
-    // 仅选择物理、已连接且拥有可用 IPv4 地址的无线接口。
-    let script = r#"
-$wifi = Get-NetAdapter -Physical -ErrorAction Stop |
-    Where-Object {
-        $interfaceType = if ($null -ne $_.InterfaceType) { [int]$_.InterfaceType } else { [int]$_.ifType }
-        $_.Status -eq 'Up' -and $interfaceType -eq 71
-    } |
-    ForEach-Object {
-        $adapter = $_
-        $ip = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object {
-                $_.IPAddress -ne '127.0.0.1' -and
-                -not $_.IPAddress.StartsWith('169.254.') -and
-                $_.PrefixLength -gt 0 -and $_.PrefixLength -lt 32 -and
-                $_.AddressState -eq 'Preferred'
-            } |
-            Select-Object -First 1
-        if ($null -ne $ip) {
-            $metric = (Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop).InterfaceMetric
-            [PSCustomObject]@{ Index = [int]$adapter.ifIndex; Address = $ip.IPAddress; Prefix = [int]$ip.PrefixLength; Metric = [int]$metric }
-        }
-    } |
-    Sort-Object Metric, Index |
-    Select-Object -First 1
-if ($null -ne $wifi) { '{0}|{1}|{2}' -f $wifi.Index, $wifi.Address, $wifi.Prefix }
-"#;
-    let output = run_powershell(script).context("查询 Wi-Fi IPv4 接口失败")?;
-    let Some(line) = output.lines().map(str::trim).find(|line| !line.is_empty()) else {
-        return Ok(None);
-    };
-    parse_wifi_subnet(line).map(Some)
+pub fn revert(dir: &Path) -> Result<()> {
+    plan_revert(dir)?.commit()
 }
 
-fn add_route(route: &WifiSubnet) -> Result<bool> {
-    // `New-NetRoute` 会默认同时写入 ActiveStore 和 PersistentStore。
-    // 虽然 PowerShell 接受 `-PolicyStore PersistentStore` 的参数绑定，但 Windows
-    // 网络提供程序会以 ERROR_INVALID_PARAMETER (87) 拒绝该值。
-    let script = format!(
-        "$existing = Get-NetRoute -PolicyStore PersistentStore -DestinationPrefix '{}' -InterfaceIndex {} -NextHop '0.0.0.0' -ErrorAction SilentlyContinue | Where-Object {{ $_.RouteMetric -eq {} }} | Select-Object -First 1; if ($null -ne $existing) {{ 'existing' }} else {{ New-NetRoute -DestinationPrefix '{}' -InterfaceIndex {} -NextHop '0.0.0.0' -RouteMetric {} -ErrorAction Stop | Out-Null; 'created' }}",
-        route.prefix,
-        route.interface_index,
-        WIFI_ROUTE_METRIC,
-        route.prefix,
-        route.interface_index,
-        WIFI_ROUTE_METRIC
-    );
-    let output = run_powershell(&script)
-        .with_context(|| format!("添加 Wi-Fi 本地路由 {} 失败", route.prefix))?;
-    match output.trim() {
-        "created" => Ok(true),
-        "existing" => Ok(false),
-        other => bail!("添加 Wi-Fi 本地路由未返回预期结果：{other}"),
-    }
-}
-
-fn remove_route(route: &RouteState) -> Result<()> {
-    let script = format!(
-        "Get-NetRoute -PolicyStore PersistentStore -DestinationPrefix '{}' -InterfaceIndex {} -NextHop '0.0.0.0' -ErrorAction SilentlyContinue | Where-Object {{ $_.RouteMetric -eq {} }} | Remove-NetRoute -PolicyStore PersistentStore -Confirm:$false -ErrorAction Stop",
-        route.prefix, route.interface_index, WIFI_ROUTE_METRIC
-    );
-    run_powershell(&script)
-        .with_context(|| format!("删除 Wi-Fi 本地路由 {} 失败", route.prefix))?;
-    Ok(())
-}
-
-fn wifi_route_state_path(version_dir: &Path) -> PathBuf {
-    version_dir.join(WIFI_ROUTE_STATE_FILE)
-}
-
-fn write_wifi_route_state(path: &Path, state: &RouteState) -> Result<()> {
-    let data = format!(
-        "version=1\ninterface_index={}\nprefix={}\n",
-        state.interface_index, state.prefix
-    );
-    install::write_file_atomic(path, data.as_bytes())
-}
-
-fn read_wifi_route_state(path: &Path) -> Result<Option<RouteState>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let content = fs::read_to_string(path)
-        .with_context(|| format!("读取路由状态文件失败 {}", path.display()))?;
-    let mut interface_index = None;
-    let mut prefix = None;
-    for line in content.lines() {
-        if let Some(value) = line.strip_prefix("interface_index=") {
-            interface_index = Some(value.parse::<u32>().context("路由状态中的接口索引无效")?);
-        } else if let Some(value) = line.strip_prefix("prefix=") {
-            prefix = Some(validate_prefix(value)?.to_string());
-        }
-    }
-    match (interface_index, prefix) {
-        (Some(interface_index), Some(prefix)) => Ok(Some(RouteState {
-            interface_index,
-            prefix,
-        })),
-        _ => bail!("路由状态文件格式无效 {}", path.display()),
-    }
-}
-
-fn remove_state_file(path: &Path) -> Result<()> {
-    if path.exists() {
-        fs::remove_file(path)
-            .with_context(|| format!("删除路由状态文件失败 {}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn parse_wifi_subnet(line: &str) -> Result<WifiSubnet> {
-    let mut fields = line.split('|');
-    let interface_index = fields
-        .next()
-        .ok_or_else(|| anyhow!("Wi-Fi 接口查询结果缺少索引"))?
-        .parse::<u32>()
-        .context("Wi-Fi 接口索引无效")?;
-    let address = fields
-        .next()
-        .ok_or_else(|| anyhow!("Wi-Fi 接口查询结果缺少 IPv4 地址"))?
-        .parse::<Ipv4Addr>()
-        .context("Wi-Fi IPv4 地址无效")?;
-    let prefix_length = fields
-        .next()
-        .ok_or_else(|| anyhow!("Wi-Fi 接口查询结果缺少前缀长度"))?
-        .parse::<u8>()
-        .context("Wi-Fi IPv4 前缀长度无效")?;
-    if fields.next().is_some() {
-        bail!("Wi-Fi 接口查询结果格式无效");
-    }
-    Ok(WifiSubnet {
-        interface_index,
-        prefix: ipv4_prefix(address, prefix_length)?,
-    })
-}
-
-fn ipv4_prefix(address: Ipv4Addr, prefix_length: u8) -> Result<String> {
-    if prefix_length == 0 || prefix_length >= 32 {
-        bail!("Wi-Fi IPv4 前缀长度必须在 1 到 31 之间");
-    }
-    let mask = u32::MAX << (32 - prefix_length);
-    let network = u32::from(address) & mask;
-    Ok(format!("{}/{}", Ipv4Addr::from(network), prefix_length))
-}
-
-fn validate_prefix(value: &str) -> Result<&str> {
-    let (address, prefix_length) = value
-        .split_once('/')
-        .ok_or_else(|| anyhow!("IPv4 路由前缀无效"))?;
-    let address = address.parse::<Ipv4Addr>().context("IPv4 路由地址无效")?;
-    let prefix_length = prefix_length
-        .parse::<u8>()
-        .context("IPv4 路由前缀长度无效")?;
-    let normalized = ipv4_prefix(address, prefix_length)?;
-    if normalized != value {
-        bail!("IPv4 路由前缀必须是网络地址");
-    }
-    Ok(value)
+pub fn current_state(dir: &Path) -> Vec<(String, String)> {
+    [TARGET_MIPCAUDIO, TARGET_IDMRUNTIME]
+        .into_iter()
+        .map(|file| {
+            let state = match target(dir, file) {
+                Ok((change, indices)) => {
+                    if indices.iter().all(|&i| change.after[i] == IFTYPE_WIFI) {
+                        BroadcastMode::Wireless.label().to_string()
+                    } else if indices.iter().all(|&i| change.after[i] == IFTYPE_ETHERNET) {
+                        BroadcastMode::Wired.label().to_string()
+                    } else {
+                        "部分应用（网卡选择不一致）".into()
+                    }
+                }
+                Err(err) => format!("无法识别（{err}）"),
+            };
+            (file.into(), state)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install;
+    use std::fs;
 
     #[test]
-    fn creates_local_wifi_prefix_without_changing_default_route() {
+    fn incompatible_second_file_leaves_audio_untouched() {
+        let dir = std::env::temp_dir().join(format!("mipcm_audio_group_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join(TARGET_MIPCAUDIO);
+        let dll = dir.join(TARGET_IDMRUNTIME);
+        let original = [SITES[0].prefix, &[IFTYPE_WIFI], SITES[0].suffix].concat();
+        fs::write(&exe, &original).unwrap();
+        fs::write(&dll, b"unsupported").unwrap();
+        assert!(apply(&dir, BroadcastMode::Wired).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), original);
+        assert!(!install::backup_path(&exe).exists());
+        assert!(!install::backup_path(&dll).exists());
+
+        let original_dll = [
+            SITES[1].prefix,
+            &[IFTYPE_WIFI],
+            SITES[1].suffix,
+            SITES[2].prefix,
+            &[IFTYPE_WIFI],
+            SITES[2].suffix,
+        ]
+        .concat();
+        fs::write(&dll, &original_dll).unwrap();
+        let result = apply(&dir, BroadcastMode::Wired).unwrap();
         assert_eq!(
-            ipv4_prefix("192.168.50.123".parse().unwrap(), 24).unwrap(),
-            "192.168.50.0/24"
+            result.iter().map(|(_, item)| item.patched).sum::<usize>(),
+            3
         );
-        assert_eq!(
-            ipv4_prefix("10.33.42.7".parse().unwrap(), 16).unwrap(),
-            "10.33.0.0/16"
+        assert!(
+            apply(&dir, BroadcastMode::Wired)
+                .unwrap()
+                .iter()
+                .all(|(_, r)| r.patched == 0)
         );
+        revert(&dir).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), original);
+        assert_eq!(fs::read(&dll).unwrap(), original_dll);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn parses_the_adapter_data_emitted_by_powershell() {
+    fn revert_requires_all_target_backups() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("mipcm_audio_rev_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(&dir).unwrap();
+        let dll = dir.join(TARGET_IDMRUNTIME);
+        let exe = dir.join(TARGET_MIPCAUDIO);
+        fs::write(&exe, b"changed-exe").unwrap();
+        fs::write(&dll, b"changed").unwrap();
+        fs::write(install::backup_path(&dll), b"original-dll").unwrap();
+
+        let err = revert(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains(TARGET_MIPCAUDIO));
         assert_eq!(
-            parse_wifi_subnet("13|192.168.50.123|24").unwrap(),
-            WifiSubnet {
-                interface_index: 13,
-                prefix: "192.168.50.0/24".to_string(),
-            }
+            fs::read(&dll).unwrap(),
+            b"changed",
+            "缺少第二个备份时绝不能部分还原"
         );
+        assert_eq!(fs::read(&exe).unwrap(), b"changed-exe");
+
+        fs::write(install::backup_path(&exe), b"original-exe").unwrap();
+        assert!(revert(&dir).is_err(), "不能用不匹配的备份覆盖新版本文件");
+        assert_eq!(fs::read(&exe).unwrap(), b"changed-exe");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn rejects_non_network_or_default_prefixes() {
-        assert!(validate_prefix("192.168.50.123/24").is_err());
-        assert!(ipv4_prefix("192.168.50.123".parse().unwrap(), 0).is_err());
-        assert!(ipv4_prefix("192.168.50.123".parse().unwrap(), 32).is_err());
+    fn revert_aborts_without_recreating_missing_exe() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("mipcm_audio_miss_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(TARGET_MIPCAUDIO);
+        let dll = dir.join(TARGET_IDMRUNTIME);
+        fs::write(install::backup_path(&exe), b"original-exe").unwrap();
+        fs::write(&dll, b"changed-dll").unwrap();
+        fs::write(install::backup_path(&dll), b"original-dll").unwrap();
+
+        let err = revert(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("不存在"));
+        assert!(!exe.exists(), "不得凭空重建已缺失的目标 EXE");
+        assert_eq!(fs::read(&dll).unwrap(), b"changed-dll");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires MIPCM_AUDIO_FIXTURE with MiPCAudio.exe and idmruntime.dll"]
+    fn audio_sample_round_trip() {
+        let src = std::path::PathBuf::from(std::env::var_os("MIPCM_AUDIO_FIXTURE").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let exe = fs::read(src.join(TARGET_MIPCAUDIO)).unwrap();
+        let dll = fs::read(src.join(TARGET_IDMRUNTIME))
+            .or_else(|_| {
+                fs::read(
+                    src.join("OtherFileMaybeShouldPatch")
+                        .join(TARGET_IDMRUNTIME),
+                )
+            })
+            .unwrap();
+        fs::write(dir.path().join(TARGET_MIPCAUDIO), &exe).unwrap();
+        fs::write(dir.path().join(TARGET_IDMRUNTIME), &dll).unwrap();
+        for mode in [BroadcastMode::Wired, BroadcastMode::Wireless] {
+            apply(dir.path(), mode).unwrap();
+            assert!(
+                apply(dir.path(), mode)
+                    .unwrap()
+                    .iter()
+                    .all(|(_, v)| v.patched == 0)
+            );
+        }
+        revert(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join(TARGET_MIPCAUDIO)).unwrap(), exe);
+        assert_eq!(fs::read(dir.path().join(TARGET_IDMRUNTIME)).unwrap(), dll);
     }
 }

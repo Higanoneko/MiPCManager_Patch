@@ -4,7 +4,7 @@
 //! 追加新节并把一段载荷（重定位后的方法体）写入其中，同时维护 `SizeOfImage`、
 //! 节数量、丢弃 Authenticode 证书并重算 PE 校验和。
 //!
-//! 仅支持 PE32+（x64），这正是小米电脑管家所有目标程序集的格式。
+//! 支持 PE32 和 PE32+ 的托管程序集。原有摄像头补丁仍限定为 PE32+。
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -16,7 +16,6 @@ mod opt {
     pub const SIZE_OF_IMAGE: usize = 56;
     pub const SIZE_OF_HEADERS: usize = 60;
     pub const CHECKSUM: usize = 64;
-    pub const DATA_DIRECTORIES: usize = 112;
 }
 
 /// 数据目录索引。
@@ -36,6 +35,8 @@ pub struct PeImage {
     opt_offset: usize,
     section_table_offset: usize,
     num_sections: usize,
+    directories: usize,
+    directory_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,30 +76,69 @@ fn read_cstr(data: &[u8], start: usize) -> Option<String> {
 
 impl PeImage {
     pub fn parse(data: Vec<u8>) -> Result<Self> {
+        Self::parse_inner(data, false)
+    }
+
+    pub fn parse_managed(data: Vec<u8>) -> Result<Self> {
+        Self::parse_inner(data, true)
+    }
+
+    fn parse_inner(data: Vec<u8>, allow_pe32: bool) -> Result<Self> {
         ensure!(data.len() > 0x40, "文件过小，不是有效 PE");
         ensure!(&data[0..2] == b"MZ", "缺少 MZ 头");
         let pe_offset = rd_u32(&data, 0x3C) as usize;
         ensure!(
-            pe_offset + 24 < data.len() && &data[pe_offset..pe_offset + 4] == b"PE\0\0",
+            pe_offset + 26 <= data.len() && &data[pe_offset..pe_offset + 4] == b"PE\0\0",
             "缺少 PE 签名"
         );
         let coff_offset = pe_offset + 4;
         let opt_offset = coff_offset + 20;
         let magic = rd_u16(&data, opt_offset + opt::MAGIC);
-        ensure!(
-            magic == PE32PLUS_MAGIC,
-            "仅支持 PE32+ (x64)，magic=0x{magic:X}"
-        );
+        let directory_base = match magic {
+            PE32PLUS_MAGIC => 112,
+            0x10b if allow_pe32 => 96,
+            _ => bail!("不支持此 PE 格式，magic=0x{magic:X}"),
+        };
         let num_sections = rd_u16(&data, coff_offset + 2) as usize;
         let size_of_optional = rd_u16(&data, coff_offset + 16) as usize;
         let section_table_offset = opt_offset + size_of_optional;
-        Ok(Self {
+        ensure!(
+            size_of_optional >= directory_base
+                && num_sections > 0
+                && num_sections <= 96
+                && section_table_offset + num_sections * SECTION_HEADER_SIZE <= data.len(),
+            "PE 可选头或节表不完整"
+        );
+        let directories = opt_offset + directory_base;
+        let directory_count = rd_u32(&data, directories - 4) as usize;
+        ensure!(
+            directory_count <= (size_of_optional - directory_base) / 8,
+            "PE 目录越界"
+        );
+        let pe = Self {
             data,
             coff_offset,
             opt_offset,
             section_table_offset,
             num_sections,
-        })
+            directories,
+            directory_count,
+        };
+        ensure!(
+            pe.size_of_headers() as usize <= pe.data.len(),
+            "PE 头大小无效"
+        );
+        for section in pe.sections() {
+            ensure!(
+                section.raw_pointer as usize + section.raw_size as usize <= pe.data.len()
+                    && section
+                        .virtual_address
+                        .checked_add(section.virtual_size.max(section.raw_size))
+                        .is_some(),
+                "PE 节范围无效"
+            );
+        }
+        Ok(pe)
     }
 
     fn opt_u32(&self, field: usize) -> u32 {
@@ -136,10 +176,19 @@ impl PeImage {
 
     /// RVA → 文件偏移。
     pub fn rva_to_offset(&self, rva: u32) -> Option<usize> {
-        for s in self.sections() {
-            let span = s.virtual_size.max(s.raw_size);
-            if rva >= s.virtual_address && rva < s.virtual_address + span {
-                return Some((s.raw_pointer + (rva - s.virtual_address)) as usize);
+        self.rva_range(rva, 1).map(|range| range.start)
+    }
+
+    /// 要求整个范围位于同一节的文件数据内，虚拟补零区域不可作为文件偏移。
+    pub fn rva_range(&self, rva: u32, size: usize) -> Option<std::ops::Range<usize>> {
+        for i in 0..self.num_sections {
+            let section = self.section(i);
+            let Some(relative) = rva.checked_sub(section.virtual_address) else {
+                continue;
+            };
+            if (relative as usize).checked_add(size)? <= section.raw_size as usize {
+                let start = section.raw_pointer as usize + relative as usize;
+                return Some(start..start + size);
             }
         }
         None
@@ -147,11 +196,14 @@ impl PeImage {
 
     /// 读取数据目录项 (rva/offset, size)。
     pub fn data_directory(&self, index: usize) -> (u32, u32) {
-        let o = self.opt_offset + opt::DATA_DIRECTORIES + index * 8;
+        if index >= self.directory_count {
+            return (0, 0);
+        }
+        let o = self.directories + index * 8;
         (rd_u32(&self.data, o), rd_u32(&self.data, o + 4))
     }
     fn set_data_directory(&mut self, index: usize, rva: u32, size: u32) {
-        let o = self.opt_offset + opt::DATA_DIRECTORIES + index * 8;
+        let o = self.directories + index * 8;
         self.data[o..o + 4].copy_from_slice(&rva.to_le_bytes());
         self.data[o + 4..o + 8].copy_from_slice(&size.to_le_bytes());
     }
@@ -292,7 +344,13 @@ impl PeImage {
     ) -> Result<u32> {
         let file_align = self.file_alignment();
         let sect_align = self.section_alignment();
-        ensure!(file_align != 0 && sect_align != 0, "对齐值非法");
+        ensure!(
+            file_align.is_power_of_two()
+                && file_align <= 65536
+                && sect_align.is_power_of_two()
+                && sect_align <= 0x1000000,
+            "对齐值非法"
+        );
 
         // 1) 确认节表后仍有 40 字节容纳新节头（不能超过 SizeOfHeaders）。
         let new_header_end =
@@ -305,7 +363,11 @@ impl PeImage {
         // 2) 丢弃尾部证书：截断到证书前并清零安全目录。
         let (sec_off, sec_size) = self.data_directory(dir::SECURITY);
         if sec_off != 0 && sec_size != 0 {
-            let end = (sec_off + sec_size) as usize;
+            let end = sec_off as usize + sec_size as usize;
+            ensure!(
+                sec_off >= self.size_of_headers() && end <= self.data.len(),
+                "证书目录范围无效"
+            );
             if end == self.data.len() {
                 self.data.truncate(sec_off as usize);
             }
@@ -317,6 +379,12 @@ impl PeImage {
         for s in self.sections() {
             max_rva_end = max_rva_end.max(s.virtual_address + s.virtual_size.max(s.raw_size));
         }
+        ensure!(
+            max_rva_end as u64 + 2 * sect_align as u64 + payload.len() as u64 <= u32::MAX as u64
+                && self.data.len() as u64 + payload.len() as u64 + 2 * file_align as u64
+                    <= u32::MAX as u64,
+            "PE 追加节超出大小限制"
+        );
         let new_va = align_up(max_rva_end, sect_align);
         let raw_ptr = align_up(self.data.len() as u32, file_align);
         let raw_size = align_up(payload.len() as u32, file_align);
@@ -382,26 +450,27 @@ impl PeImage {
         self.write_u32_at(checksum_field, checksum);
     }
 
-    /// 定位 .NET 元数据根 (`BSJB`) 的文件偏移。
-    pub fn metadata_root_offset(&self) -> Result<usize> {
-        let (clr_rva, clr_size) = self.data_directory(dir::CLR);
+    pub fn cli_header(&self) -> Result<&[u8]> {
+        let (rva, size) = self.data_directory(dir::CLR);
+        ensure!(rva != 0 && size >= 0x48, "不是 .NET 程序集（无 CLR 头）");
+        let range = self.rva_range(rva, 0x48).context("CLR 头不完整")?;
+        Ok(&self.data[range])
+    }
+
+    pub fn metadata_range(&self) -> Result<std::ops::Range<usize>> {
+        let cli = self.cli_header()?;
+        let range = self
+            .rva_range(rd_u32(cli, 8), rd_u32(cli, 12) as usize)
+            .context("元数据目录越界")?;
         ensure!(
-            clr_rva != 0 && clr_size >= 0x48,
-            "不是 .NET 程序集（无 CLR 头）"
-        );
-        let cli = self
-            .rva_to_offset(clr_rva)
-            .context("CLR 头 RVA 无法映射到文件偏移")?;
-        // CLI 头：MetaData 目录在偏移 +8 (rva) / +12 (size)
-        let meta_rva = rd_u32(&self.data, cli + 8);
-        let moff = self
-            .rva_to_offset(meta_rva)
-            .context("元数据 RVA 无法映射到文件偏移")?;
-        ensure!(
-            &self.data[moff..moff + 4] == b"BSJB",
+            self.data[range.clone()].starts_with(b"BSJB"),
             "元数据签名 BSJB 缺失"
         );
-        Ok(moff)
+        Ok(range)
+    }
+
+    pub fn metadata_root_offset(&self) -> Result<usize> {
+        Ok(self.metadata_range()?.start)
     }
 }
 

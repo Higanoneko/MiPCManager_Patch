@@ -146,43 +146,9 @@ pub fn parse_version(s: &str) -> Option<Vec<u64>> {
     if parts.is_empty() { None } else { Some(parts) }
 }
 
-/// 关闭小米电脑管家相关进程。
-///
-/// 优先关闭安装目录内运行的进程，再用已知进程名兜底，避免版本更新新增子进程后漏关。
-#[cfg(windows)]
-pub fn kill_mipcmanager_processes(known_names: &[&str]) -> usize {
-    // 启动时全量关闭严格限定在各产品根目录内，
-    // 避免两个产品共用 micont_service 等进程名时误伤对方。
-    let mut roots = Vec::new();
-    if let Some(root) = find_install_root() {
-        roots.push(root);
-    }
-    if let Some(root) = find_pc_continuity_root() {
-        roots.push(root);
-    }
-    if roots.is_empty() {
-        return 0;
-    }
-    kill_processes(known_names, &roots, false)
-}
-
-#[cfg(not(windows))]
-pub fn kill_mipcmanager_processes(_known_names: &[&str]) -> usize {
-    0
-}
-
 /// 按进程名（不含扩展名，大小写不敏感）结束进程。返回被结束的进程数。
 #[cfg(windows)]
 pub fn kill_by_names(names: &[&str]) -> usize {
-    kill_processes(names, &[], true)
-}
-
-#[cfg(windows)]
-fn kill_processes(
-    names: &[&str],
-    install_roots: &[PathBuf],
-    allow_global_name_match: bool,
-) -> usize {
     use sysinfo::System;
 
     let mut sys = System::new();
@@ -196,29 +162,11 @@ fn kill_processes(
         let pname = proc.name().to_string_lossy();
         let stem = pname.strip_suffix(".exe").unwrap_or(&pname);
         let known_name = names.iter().any(|n| n.eq_ignore_ascii_case(stem));
-        let in_install_root = proc
-            .exe()
-            .is_some_and(|exe| install_roots.iter().any(|root| path_is_under(exe, root)));
-        if (in_install_root || allow_global_name_match && known_name) && proc.kill() {
+        if known_name && proc.kill() {
             killed += 1;
         }
     }
     killed
-}
-
-#[cfg(windows)]
-fn path_is_under(path: &Path, root: &Path) -> bool {
-    let path = normalize_process_path(path);
-    let root = normalize_process_path(root);
-    path == root || path.starts_with(&format!("{root}\\"))
-}
-
-#[cfg(windows)]
-fn normalize_process_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
 }
 
 #[cfg(not(windows))]
@@ -282,7 +230,9 @@ pub fn running_by_names(_names: &[&str]) -> Vec<String> {
 }
 
 mod files;
+mod transaction;
 pub use files::{backup_path, ensure_backup, restore_backup, write_file_atomic};
+pub(crate) use transaction::{FileChange, FilePlan};
 
 #[cfg(test)]
 mod tests {

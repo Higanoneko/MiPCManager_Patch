@@ -11,11 +11,7 @@ pub const PROXY_DLL_NAME: &str = "userenv.dll";
 /// 内嵌的超级小爱专用代理 DLL。
 const EMBEDDED_USERENV: &[u8] = include_bytes!("dlls/userenv.dll");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PatchOutcome {
-    Patched,
-    AlreadyPatched,
-}
+pub use super::PatchOutcome;
 
 /// 将代理部署到指定目录；已有的其他同名 DLL 会保留为 `.orig.bak`。
 pub fn apply(target_dir: &Path) -> Result<PatchOutcome> {
@@ -92,10 +88,10 @@ pub fn revert(target_dir: &Path) -> Result<()> {
     }
     let original =
         fs::read(&backup).with_context(|| format!("无法读取备份文件 {}", backup.display()))?;
+    if !current_state(target_dir) {
+        bail!("{} 已被其他程序修改，拒绝覆盖或删除", target.display());
+    }
     if original.is_empty() {
-        if !current_state(target_dir) {
-            bail!("{} 不是本工具部署的代理，拒绝删除", target.display());
-        }
         fs::remove_file(&target)
             .with_context(|| format!("无法删除超级小爱代理 {}", target.display()))?;
     } else {

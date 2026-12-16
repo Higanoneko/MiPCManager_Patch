@@ -1,6 +1,6 @@
 //! 字节序列搜索与单字节定位工具。
 //!
-//! - [`find_bytes`]：朴素的子串查找，替代分散在各模块中的重复实现。
+//! - [`find_bytes`]：统一子串查找，替代分散在各模块中的重复实现。
 //! - [`locate_single_byte`]：按「前缀 + 可变值字节 + 后缀」定位唯一的候选字节下标，
 //!   覆盖原先 `locate_value_byte` 的场景并支持多候选值匹配与唯一性校验。
 
@@ -23,7 +23,7 @@ pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 /// 在海量字节中唯一定位一个候选值字节。
@@ -57,16 +57,20 @@ pub fn locate_single_byte(
         );
     }
 
-    let candidates_set: std::collections::BTreeSet<u8> = candidates.iter().copied().collect();
-
     let mut found: Option<usize> = None;
-    for i in 0..=haystack.len() - span {
-        if &haystack[i..i + prefix.len()] != prefix {
-            continue;
+    let mut start = 0;
+    while start <= haystack.len() - span {
+        let Some(relative) = memchr::memmem::find(&haystack[start..], prefix) else {
+            break;
+        };
+        let i = start + relative;
+        if i > haystack.len() - span {
+            break;
         }
+        start = i + 1;
         let vi = i + prefix.len();
         let v = haystack[vi];
-        if candidates_set.contains(&v) && &haystack[vi + 1..vi + 1 + suffix.len()] == suffix {
+        if candidates.contains(&v) && &haystack[vi + 1..vi + 1 + suffix.len()] == suffix {
             if found.is_some() {
                 bail!("特征不唯一（找到多处匹配），已中止以免误改");
             }

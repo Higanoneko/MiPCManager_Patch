@@ -69,17 +69,28 @@ pub fn deploy_proxy(target_dir: &Path) -> Result<std::path::PathBuf> {
 
 /// 还原设备伪装：移除注册表机型，删除我们释放的代理 DLL（或还原原文件）。
 pub fn revert(version_dir: &Path) -> Result<()> {
-    remove_registry()?;
     let target = version_dir.join(PROXY_DLL_NAME);
-    let bak = install::backup_path(&target);
-    if bak.exists() {
-        std::fs::copy(&bak, &target)?;
-        std::fs::remove_file(&bak)?;
-    } else if target.exists() {
-        let cur = std::fs::read(&target).unwrap_or_default();
-        if cur == EMBEDDED_MSIMG32 {
-            std::fs::remove_file(&target)?;
+    let backup = install::backup_path(&target);
+    let previous = try_current_spoof_model()?;
+    if !target.is_file() || std::fs::read(&target)? != EMBEDDED_MSIMG32 {
+        bail!(
+            "未找到本工具部署的 {}，已保留现有文件与机型配置",
+            target.display()
+        );
+    }
+    let restore_file = || -> Result<()> {
+        if backup.try_exists()? {
+            install::restore_backup(&target)
+        } else {
+            Ok(std::fs::remove_file(&target)?)
         }
+    };
+    remove_registry()?;
+    if let Err(err) = restore_file() {
+        if let Err(recovery) = restore_spoof_model(previous.as_deref()) {
+            return Err(err.context(format!("恢复机型配置失败：{recovery:#}")));
+        }
+        return Err(err);
     }
     Ok(())
 }
@@ -107,4 +118,25 @@ fn remove_registry() -> Result<()> {
 
 fn read_registry() -> Option<String> {
     try_current_spoof_model().ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn revert_refuses_external_file_and_preserves_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PROXY_DLL_NAME);
+        fs::write(&file, b"external").unwrap();
+        fs::write(install::backup_path(&file), b"older").unwrap();
+        ensure_spoof_model("TM2430").unwrap();
+        assert!(revert(dir.path()).is_err());
+        assert_eq!(
+            try_current_spoof_model().unwrap().as_deref(),
+            Some("TM2430")
+        );
+        assert_eq!(fs::read(file).unwrap(), b"external");
+    }
 }

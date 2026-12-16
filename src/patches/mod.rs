@@ -16,3 +16,34 @@ pub mod camera;
 pub mod device;
 pub mod hotkey;
 pub mod locale;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchOutcome {
+    Patched,
+    AlreadyPatched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchState {
+    Missing,
+    Original,
+    Applied,
+    Partial,
+    Incompatible,
+    External,
+    NeedsRecovery,
+}
+
+impl PatchState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "未安装",
+            Self::Original => "未应用",
+            Self::Applied => "已应用",
+            Self::Partial => "部分应用",
+            Self::Incompatible => "版本不兼容",
+            Self::External => "外部修改或备份不匹配",
+            Self::NeedsRecovery => "需恢复（原件缺失或不可用）",
+        }
+    }
+}

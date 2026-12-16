@@ -4,21 +4,14 @@
 //! 无法原地扩展；而该方案不触碰元数据堆（不新增字符串/成员引用），因此能绕开
 //! 现有纯 Rust 元数据写库无法回写大型 WinRT 程序集的限制。
 
-pub mod metadata;
+pub use crate::infra::dotnet as metadata;
 pub mod method_body;
 
 use crate::infra::pe::PeImage;
 use anyhow::Result;
 use method_body::MethodBody;
 
-/// 注入结果。
-#[derive(Debug, PartialEq, Eq)]
-pub enum InjectOutcome {
-    /// 本次成功打入补丁。
-    Patched,
-    /// 已存在相同守卫，未作改动（幂等）。
-    AlreadyPatched,
-}
+pub use crate::patches::PatchOutcome as InjectOutcome;
 
 /// IL 方法体所在节的特征值：含代码 | 可执行 | 可读（与 `.text` 一致，最稳妥）。
 const IL_SECTION_CHARACTERISTICS: u32 = 0x6000_0020;
@@ -50,15 +43,8 @@ pub fn inject_guard_return(
 
     let new_body = body.build_with_guard(arg_index, value);
 
-    // 先改写 RVA 字段，再追加新节（追加流程会在最后重算校验和，覆盖全部改动）。
-    let new_rva = {
-        // append_section 会改变 data，但 rva_field_offset 落在 .text 内、位置不变，
-        // 因此先暂存目标值，待新节落定拿到 new_rva 后再写。
-        let new_rva = pe.append_section(section_name, &new_body, IL_SECTION_CHARACTERISTICS)?;
-        pe.write_u32_at(loc.rva_field_offset, new_rva);
-        new_rva
-    };
-    let _ = new_rva;
+    let new_rva = pe.append_section(section_name, &new_body, IL_SECTION_CHARACTERISTICS)?;
+    pe.write_u32_at(loc.rva_field_offset, new_rva);
 
     // RVA 字段在追加新节后才写入，需再次重算校验和。
     pe.update_checksum();

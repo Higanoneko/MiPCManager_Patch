@@ -2776,11 +2776,13 @@ dependencies = [
  "clap",
  "crossterm",
  "embed-resource",
+ "memchr",
  "ratatui",
  "rfd",
  "slint",
  "slint-build",
  "sysinfo",
+ "tempfile",
  "windows-sys 0.61.2",
  "winreg",
 ]

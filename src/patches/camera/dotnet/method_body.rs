@@ -4,6 +4,7 @@
 //! 用于从源头抑制特定相机异常 Toast。由于注入会使方法体增长，调用方需把构造出的
 //! 新方法体写入新节并改写 `MethodDef.RVA`（见 patches::camera）。
 
+use crate::infra::dotnet::MethodHeader;
 use anyhow::{Result, ensure};
 
 #[inline]
@@ -15,7 +16,6 @@ fn rd_u32(d: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
 }
 
-const CORILMETHOD_TINY: u8 = 0x02;
 const CORILMETHOD_FAT: u8 = 0x03;
 const CORILMETHOD_MORE_SECTS: u16 = 0x08;
 const CORILMETHOD_INIT_LOCALS: u16 = 0x10;
@@ -43,38 +43,28 @@ struct EhClause {
 impl MethodBody {
     /// 从文件偏移处解析方法体（tiny 或 fat 头）。
     pub fn parse(data: &[u8], off: usize) -> Result<Self> {
-        let first = data[off];
-        if first & 0x3 == CORILMETHOD_TINY {
-            let code_size = (first >> 2) as usize;
-            let il = data[off + 1..off + 1 + code_size].to_vec();
-            return Ok(Self {
-                max_stack: 8,
-                local_var_sig_tok: 0,
-                init_locals: false,
-                il,
-                eh_clauses: Vec::new(),
-            });
-        }
-        ensure!(first & 0x3 == CORILMETHOD_FAT, "未知的方法体头类型");
-        let flags_size = rd_u16(data, off);
-        let header_words = (flags_size >> 12) as usize;
-        let header_len = header_words * 4;
-        let max_stack = rd_u16(data, off + 2);
-        let code_size = rd_u32(data, off + 4) as usize;
-        let local_var_sig_tok = rd_u32(data, off + 8);
-        let init_locals = flags_size & CORILMETHOD_INIT_LOCALS != 0;
-        let il_off = off + header_len;
-        let il = data[il_off..il_off + code_size].to_vec();
-
+        let header = MethodHeader::parse(data, off)?;
+        let max_stack = header.max_stack;
+        let local_var_sig_tok = header.local_signature;
+        let init_locals = header.init_locals;
+        let il = data[header.code.clone()].to_vec();
         let mut eh_clauses = Vec::new();
-        if flags_size & CORILMETHOD_MORE_SECTS != 0 {
-            let mut sect = (il_off + code_size + 3) & !3; // 4 字节对齐
+        if header.more_sections {
+            let mut sect = (header.code.end + 3) & !3;
             loop {
+                ensure!(sect + 4 <= data.len(), "不完整的异常处理段");
                 let kind = data[sect];
+                ensure!(kind & 0x3f == 1, "不支持的方法扩展段");
                 let is_fat = kind & 0x40 != 0;
                 let more = kind & 0x80 != 0;
                 if is_fat {
                     let data_size = (rd_u32(data, sect) >> 8) as usize; // 3 字节
+                    ensure!(
+                        data_size >= 4
+                            && sect + data_size <= data.len()
+                            && (data_size - 4).is_multiple_of(24),
+                        "异常处理段长度错误"
+                    );
                     let n = (data_size - 4) / 24;
                     let mut p = sect + 4;
                     for _ in 0..n {
@@ -90,6 +80,12 @@ impl MethodBody {
                     }
                 } else {
                     let data_size = data[sect + 1] as usize;
+                    ensure!(
+                        data_size >= 4
+                            && sect + data_size <= data.len()
+                            && (data_size - 4).is_multiple_of(12),
+                        "异常处理段长度错误"
+                    );
                     let n = (data_size - 4) / 12;
                     let mut p = sect + 4;
                     for _ in 0..n {

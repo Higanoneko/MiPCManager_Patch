@@ -1,4 +1,7 @@
-use crate::{infra, install};
+use crate::{
+    infra,
+    install::{FileChange, FilePlan},
+};
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -16,11 +19,7 @@ const PATCHED_NAME: &[u8] = &[0x58, 0x00, 0x43, 0x00, 0x4E, 0x00, 0x00, 0x00, 0x
 const GEO_KEY: &str = r"Control Panel\International\Geo";
 const SPOOF_VALUE_NAME: &str = "XCN";
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum PatchOutcome {
-    Patched,
-    AlreadyPatched,
-}
+pub use super::PatchOutcome;
 
 /// 在 DLL 字节中查找并应用值名替换。返回是否实际改动。
 pub fn patch_bytes(data: &mut [u8]) -> Result<PatchOutcome> {
@@ -39,27 +38,40 @@ pub fn patch_bytes(data: &mut [u8]) -> Result<PatchOutcome> {
     bail!("未在 {TARGET_DLL} 中找到 `Geo\\Name` 特征，可能版本结构已变更");
 }
 
-/// 对安装目录中的 DLL 应用补丁，并写入注册表伪装值。
-pub fn apply(dll_path: &Path, region: &str, write_registry: bool) -> Result<PatchOutcome> {
-    install::ensure_backup(dll_path)?;
-    let mut data = std::fs::read(dll_path)?;
-    let outcome = patch_bytes(&mut data)?;
-    if outcome == PatchOutcome::Patched {
-        install::write_file_atomic(dll_path, &data)?;
-    }
-    if write_registry {
-        set_registry(region)?;
-    }
-    Ok(outcome)
+pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<PatchOutcome>> {
+    let mut file = FileChange::read(path)?;
+    file.validate_backup(|bytes| patch_bytes(bytes))?;
+    let outcome = patch_bytes(&mut file.after)?;
+    Ok(FilePlan::new([file], outcome))
 }
 
-/// 还原 DLL 并移除注册表伪装值。
-pub fn revert(dll_path: &Path, remove_registry: bool) -> Result<()> {
-    install::restore_backup(dll_path)?;
-    if remove_registry {
-        remove_registry_value()?;
-    }
-    Ok(())
+pub fn apply(path: &Path, region: &str, write_registry: bool) -> Result<PatchOutcome> {
+    let plan = plan_apply(path)?;
+    plan.commit_with(|| {
+        if write_registry {
+            set_registry(region)
+        } else {
+            Ok(())
+        }
+    })?;
+    Ok(plan.outcome)
+}
+
+pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
+    let mut file = FileChange::read(path)?;
+    file.validate_backup(|bytes| patch_bytes(bytes))?;
+    file.restore()?;
+    Ok(FilePlan::new([file], ()))
+}
+
+pub fn revert(path: &Path, remove_registry: bool) -> Result<()> {
+    plan_revert(path)?.commit_with(|| {
+        if remove_registry {
+            remove_registry_value()
+        } else {
+            Ok(())
+        }
+    })
 }
 
 /// 写入 `HKCU\Control Panel\International\Geo\XCN = <region>`。
@@ -67,7 +79,7 @@ pub fn set_registry(region: &str) -> Result<()> {
     infra::registry::set_hkcu_string(GEO_KEY, SPOOF_VALUE_NAME, region)
 }
 
-fn remove_registry_value() -> Result<()> {
+pub(crate) fn remove_registry_value() -> Result<()> {
     infra::registry::delete_hkcu_value(GEO_KEY, SPOOF_VALUE_NAME)
 }
 
