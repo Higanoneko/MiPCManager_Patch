@@ -27,6 +27,12 @@ const UTF8_OUTPUT_COMMAND: &str = "$OutputEncoding = [Console]::OutputEncoding =
 /// 非零退出码始终上报失败，同时保留标准输出中的诊断信息。
 #[cfg(windows)]
 pub fn run_powershell(script: &str) -> Result<String> {
+    run_with_env(script, &[])
+}
+
+/// 参数通过子进程私有环境传入，不拼接 PowerShell 命令。
+#[cfg(windows)]
+pub(crate) fn run_with_env(script: &str, params: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
     let powershell = system_powershell_path()?;
     let output = Command::new(&powershell)
         .args([
@@ -36,6 +42,7 @@ pub fn run_powershell(script: &str) -> Result<String> {
             "-Command",
             UTF8_OUTPUT_COMMAND,
         ])
+        .envs(params.iter().copied())
         .env("MIPCM_POWERSHELL_SCRIPT", script)
         .output()
         .with_context(|| format!("无法启动系统 Windows PowerShell：{}", powershell.display()))?;
@@ -162,6 +169,17 @@ pub(crate) fn decode_console_bytes(bytes: &[u8]) -> String {
 #[cfg(all(test, windows))]
 mod tests {
     use super::decode_windows_code_page;
+
+    #[test]
+    fn passes_path_as_literal_child_data() {
+        let literal = r#"D:\中文 路径\'$(1+1) & test"#;
+        let result = super::run_with_env(
+            "$env:MIPCM_TEST_VALUE",
+            &[("MIPCM_TEST_VALUE", literal.as_ref())],
+        )
+        .unwrap();
+        assert_eq!(result.trim_end(), literal);
+    }
 
     #[test]
     fn decodes_cp936_output() {
