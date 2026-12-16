@@ -18,7 +18,12 @@ struct Cli {
 enum Command {
     /// 查看安装信息与补丁状态
     Status,
-    /// 6.0 控制中心功能解锁（保留真实机型，独立于互联地区设置）
+    /// Windows 11 的小米互传右键菜单与系统分享入口
+    Midrop {
+        #[command(subcommand)]
+        action: MidropAction,
+    },
+    /// 6.0 控制中心和设置页解锁（保留真实机型，驱动与性能调整随设备显示）
     ControlCenter {
         #[command(subcommand)]
         action: PatchAction,
@@ -73,11 +78,21 @@ enum Command {
         #[command(subcommand)]
         action: XiaoaiAction,
     },
-    /// 卸载 MiDrop Ext MSIX 包 或 小米电脑管家 / 小米互联
+    /// 卸载旧版 MiDrop Ext MSIX 包或小米电脑管家 / 小米互联
     Uninstall {
         #[command(subcommand)]
         action: UninstallAction,
     },
+}
+
+#[derive(Subcommand)]
+enum MidropAction {
+    /// 只读检查新旧扩展、当前用户的包注册及可用客户端
+    Status,
+    /// 为当前用户添加小米互传入口，不自动修改开发者模式或证书
+    Apply,
+    /// 仅移除 3.0 注册的扩展，不影响小米原生菜单和旧版扩展
+    Revert,
 }
 
 #[derive(Subcommand)]
@@ -232,7 +247,7 @@ enum XiaoaiAction {
 
 #[derive(Subcommand, Clone)]
 enum UninstallAction {
-    /// 卸载 MiDrop Ext MSIX 包（完成后重启资源管理器）
+    /// 卸载旧版 MiDrop Ext MSIX 包（3.0 内嵌扩展请使用 midrop revert）
     Msix,
     /// 完整卸载小米电脑管家 / 小米互联（主程序 + 子产品 + 服务 + 文件清理，不可逆）
     Product,
@@ -259,6 +274,9 @@ fn main() {
         cli.command,
         Some(
             Command::Status
+                | Command::Midrop {
+                    action: MidropAction::Status
+                }
                 | Command::Continuity {
                     action: ContinuityAction::Status { .. }
                 }
@@ -300,6 +318,14 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
     match cmd {
         Command::Status => {
             print_log(ops::status_lines());
+            Ok(())
+        }
+        Command::Midrop { action } => {
+            print_log(match action {
+                MidropAction::Status => ops::midrop_status()?,
+                MidropAction::Apply => ops::apply_midrop()?,
+                MidropAction::Revert => ops::revert_midrop()?,
+            });
             Ok(())
         }
         Command::Continuity { action } => {
@@ -618,6 +644,29 @@ fn prompt(msg: &str) -> Result<String> {
 #[cfg(test)]
 mod install_routing_tests {
     use super::*;
+
+    #[test]
+    fn midrop_and_legacy_msix_have_separate_commands() {
+        for name in ["status", "apply", "revert"] {
+            assert!(matches!(
+                Cli::try_parse_from(["MiPCM_CLI", "midrop", name])
+                    .unwrap()
+                    .command,
+                Some(Command::Midrop { .. })
+            ));
+        }
+        assert!(
+            Cli::try_parse_from(["MiPCM_CLI", "midrop", "apply", "--dll", "other.dll"]).is_err()
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["MiPCM_CLI", "uninstall", "msix"])
+                .unwrap()
+                .command,
+            Some(Command::Uninstall {
+                action: UninstallAction::Msix
+            })
+        ));
+    }
 
     #[test]
     fn continuity_cli_keeps_restart_and_logon_policy_independent() {

@@ -70,6 +70,10 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_xiaoai_available(features.xiaoai);
     app.set_continuity_available(features.continuity);
     app.set_control_center_supported(features.control_center);
+    app.set_midrop_visible(features.midrop != ops::MiDropSupport::Hidden);
+    app.set_midrop_apply_enabled(features.midrop == ops::MiDropSupport::Available);
+    app.set_midrop_revert_enabled(features.midrop == ops::MiDropSupport::Restore);
+    app.set_midrop_hint(app.invoke_tr(features.midrop.hint_key().into()));
     app.set_camera_supported(features.camera);
     app.set_status_text(status.lines.join("\n").into());
 }
@@ -225,6 +229,9 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             }
         }
     });
+    app.on_midrop_status(bind("patch.midrop", ops::midrop_status));
+    app.on_apply_midrop(bind("op.midrop.apply", ops::apply_midrop));
+    app.on_revert_midrop(bind("op.midrop.revert", ops::revert_midrop));
     app.on_apply_control_center(bind("op.control.apply", || {
         ops::apply_control_center(None, false)
     }));

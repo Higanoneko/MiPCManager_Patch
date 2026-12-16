@@ -33,6 +33,7 @@ pub enum DeviceSupport {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Features {
+    pub midrop: super::MiDropSupport,
     pub continuity: bool,
     pub manager: bool,
     pub control_center: bool,
@@ -51,6 +52,7 @@ impl Features {
             DeviceSupport::Unavailable
         };
         Self {
+            midrop: super::MiDropSupport::Hidden,
             manager: true,
             continuity: false,
             control_center: install::is_manager_60(version)
@@ -88,6 +90,14 @@ pub fn installation_status() -> InstallationStatus {
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();
     let xiaoai_root = install::find_xiaoai_root();
+    match super::midrop::probe() {
+        Ok((support, line)) if support != super::MiDropSupport::Hidden => {
+            status.features.midrop = support;
+            out.push(line);
+        }
+        Ok(_) => {}
+        Err(error) => out.push(format!("MiDropExt：无法读取扩展状态（{error:#}）")),
+    }
     if manager_root.is_none() && continuity_root.is_none() && xiaoai_root.is_none() {
         out.push("未探测到安装目录（可用 --dll/--dir 手动指定）。".to_string());
         return status;
@@ -159,7 +169,10 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &
             return;
         }
     };
-    *features = Features::for_manager(&version);
+    *features = Features {
+        midrop: features.midrop,
+        ..Features::for_manager(&version)
+    };
     let series = install::ManagerSeries::from_dir(&version);
     let component = install::component_dir(&version);
     let number = version.file_name().unwrap_or_default().to_string_lossy();

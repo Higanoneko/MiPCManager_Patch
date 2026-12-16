@@ -66,6 +66,7 @@ tr_table!(tr_zh, {
     // ── 通用 ──
     "app.title" => "MiPCM Patch",
     "btn.apply" => "应用",
+    "btn.status" => "状态",
     "btn.revert" => "还原",
     "btn.refresh" => "刷新",
     "btn.cancel" => "取消",
@@ -106,11 +107,19 @@ tr_table!(tr_zh, {
     "op.continuity.apply" => "局域网互联 · 应用",
     "op.continuity.revert" => "局域网互联 · 还原",
     "patch.control" => "功能解锁",
-    "patch.control.hint" => "控制中心的字幕转录、AI 降噪等，不修改机型",
-    "patch.control.detail" => "控制中心功能解锁 (XiaomiPCManager.dll)",
-    "patch.control.desc" => "解锁字幕转录、AI 降噪等入口，保留真实机型",
-    "op.control.apply" => "控制中心功能解锁 · 应用",
-    "op.control.revert" => "控制中心功能解锁 · 还原",
+    "patch.control.hint" => "控制中心和设置页，包括文件服务、会议助手等",
+    "patch.control.detail" => "功能解锁 · 控制中心和设置页",
+    "patch.control.desc" => "显示文件服务、会议助手等入口，驱动和性能调整随设备显示",
+    "op.control.apply" => "功能解锁 · 应用",
+    "op.control.revert" => "功能解锁 · 还原",
+    "patch.midrop" => "小米互传",
+    "patch.midrop.desc" => "添加 Windows 11 右键菜单和系统分享入口",
+    "patch.midrop.dev" => "右键菜单和分享 · 此开发包需要开发者模式",
+    "patch.midrop.missing" => "未内嵌 MiDropExt，请使用完整构建",
+    "patch.midrop.legacy" => "已安装旧版 MiDrop Ext，可在卸载区单独移除",
+    "patch.midrop.restore" => "还原 3.0 的扩展，保留小米原生菜单",
+    "op.midrop.apply" => "小米互传 · 添加菜单和分享入口",
+    "op.midrop.revert" => "小米互传 · 还原扩展",
     "patch.camera" => "摄像头弹窗",
     "patch.hotkey" => "鼠标快捷键",
     "patch.audio" => "音频流转",
@@ -231,7 +240,7 @@ tr_table!(tr_zh, {
     "gui.log.title" => "运行日志",
 
     // ── GUI 卸载对话框 ──
-    "gui.uninstall.msix" => "卸载 MiDrop Ext (MSIX)",
+    "gui.uninstall.msix" => "卸载旧版 MiDrop Ext",
     "gui.uninstall.product" => "卸载小米电脑管家 / 小米互联",
 
     // ── GUI 文件选择对话框 ──
@@ -281,7 +290,7 @@ tr_table!(tr_zh, {
     "tui.install.hint.xiaoai2" => "  MiPCM_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
 
     // ── TUI 卸载提示 ──
-    "tui.uninstall.msix.desc" => "卸载 MiDrop Ext MSIX 包（完成后重启资源管理器）",
+    "tui.uninstall.msix.desc" => "只卸载旧版 MiDrop Ext，完成后重启资源管理器",
     "tui.uninstall.product.desc" => "完整卸载小米电脑管家 / 小米互联（不可逆，需二次确认）",
     "tui.uninstall.key.hint" => "  Enter — 执行  ",
 
@@ -318,7 +327,7 @@ tr_table!(tr_zh, {
     "tui.op.xiaoai.apply" => "超级小爱 · 应用",
     "tui.op.xiaoai.revert" => "超级小爱 · 还原",
     "tui.op.xiaoai.install" => "超级小爱 · 安装并注入",
-    "tui.op.uninstall.msix" => "卸载 MiDrop Ext (MSIX)",
+    "tui.op.uninstall.msix" => "卸载旧版 MiDrop Ext",
     "tui.op.uninstall.product" => "卸载小米电脑管家 / 小米互联",
 
     // ── 卸载模块 ──
@@ -360,6 +369,7 @@ tr_table!(tr_en, {
     // ── 通用 ──
     "app.title" => "MiPCM Patch",
     "btn.apply" => "Apply",
+    "btn.status" => "Status",
     "btn.revert" => "Revert",
     "btn.refresh" => "Refresh",
     "btn.cancel" => "Cancel",
@@ -400,11 +410,19 @@ tr_table!(tr_en, {
     "op.continuity.apply" => "LAN discovery · Apply",
     "op.continuity.revert" => "LAN discovery · Revert",
     "patch.control" => "Unlock Features",
-    "patch.control.hint" => "Control Center · keeps your device model",
-    "patch.control.detail" => "Unlock Control Center features (XiaomiPCManager.dll)",
-    "patch.control.desc" => "Enable captions and AI audio controls without changing the device model.",
-    "op.control.apply" => "Control Center · Apply",
-    "op.control.revert" => "Control Center · Revert",
+    "patch.control.hint" => "Control Center and Settings · File service, meetings",
+    "patch.control.detail" => "Features · Control Center and Settings",
+    "patch.control.desc" => "Show File service and meeting options. Driver and performance options follow the device.",
+    "op.control.apply" => "Unlock Features · Apply",
+    "op.control.revert" => "Unlock Features · Revert",
+    "patch.midrop" => "Xiaomi Share",
+    "patch.midrop.desc" => "Add Windows 11 context menu and Share entries",
+    "patch.midrop.dev" => "Menu and Share · This build needs Developer Mode",
+    "patch.midrop.missing" => "MiDropExt requires the bundled build",
+    "patch.midrop.legacy" => "Remove legacy MiDrop Ext in Uninstall first",
+    "patch.midrop.restore" => "Remove the 3.0 extension and keep Xiaomi’s menu",
+    "op.midrop.apply" => "Xiaomi Share · Add menu and Share entries",
+    "op.midrop.revert" => "Xiaomi Share · Remove extension",
     "patch.camera" => "Camera Toast",
     "patch.hotkey" => "Mouse Hotkeys",
     "patch.audio" => "Audio Stream",
@@ -525,7 +543,7 @@ tr_table!(tr_en, {
     "gui.log.title" => "Operation Log",
 
     // ── GUI 卸载对话框 ──
-    "gui.uninstall.msix" => "Uninstall MiDrop Ext (MSIX)",
+    "gui.uninstall.msix" => "Remove legacy MiDrop Ext",
     "gui.uninstall.product" => "Uninstall MiPCManager / MiContinuity",
 
     // ── GUI 文件选择对话框 ──
@@ -575,7 +593,7 @@ tr_table!(tr_en, {
     "tui.install.hint.xiaoai2" => "  MiPCM_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
 
     // ── TUI 卸载提示 ──
-    "tui.uninstall.msix.desc" => "Uninstall MiDrop Ext MSIX package, then restart Explorer",
+    "tui.uninstall.msix.desc" => "Remove only the legacy MiDrop Ext and restart Explorer",
     "tui.uninstall.product.desc" => "Complete uninstall of MiPCManager / MiContinuity (irreversible, confirmation required)",
     "tui.uninstall.key.hint" => "  Enter — Run  ",
 
@@ -612,7 +630,7 @@ tr_table!(tr_en, {
     "tui.op.xiaoai.apply" => "Super XiaoAI · Apply",
     "tui.op.xiaoai.revert" => "Super XiaoAI · Revert",
     "tui.op.xiaoai.install" => "Super XiaoAI · Install and Inject",
-    "tui.op.uninstall.msix" => "Uninstall MiDrop Ext (MSIX)",
+    "tui.op.uninstall.msix" => "Remove legacy MiDrop Ext",
     "tui.op.uninstall.product" => "Uninstall MiPCManager / MiContinuity",
 
     // ── 卸载模块 ──

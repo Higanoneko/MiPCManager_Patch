@@ -66,6 +66,7 @@ impl Tab {
 enum PatchRow {
     Locale,
     Continuity,
+    Midrop(ops::MiDropSupport),
     ControlCenter,
     Camera,
     Hotkey,
@@ -83,6 +84,9 @@ impl PatchRow {
         }
         if features.control_center {
             rows.push(Self::ControlCenter);
+        }
+        if features.midrop != ops::MiDropSupport::Hidden {
+            rows.push(Self::Midrop(features.midrop));
         }
         if features.camera {
             rows.push(Self::Camera);
@@ -105,6 +109,7 @@ impl PatchRow {
         match self {
             PatchRow::Locale => i18n::tr("patch.locale.detail", lang),
             PatchRow::Continuity => i18n::tr("patch.continuity", lang),
+            PatchRow::Midrop(_) => i18n::tr("patch.midrop", lang),
             PatchRow::ControlCenter => i18n::tr("patch.control.detail", lang),
             PatchRow::Camera => i18n::tr("patch.camera.detail", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.detail", lang),
@@ -119,6 +124,7 @@ impl PatchRow {
         match self {
             PatchRow::Locale => i18n::tr("patch.locale.desc", lang),
             PatchRow::Continuity => i18n::tr("patch.continuity.desc", lang),
+            PatchRow::Midrop(support) => i18n::tr(support.hint_key(), lang),
             PatchRow::ControlCenter => i18n::tr("patch.control.desc", lang),
             PatchRow::Camera => i18n::tr("patch.camera.desc", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.desc", lang),
@@ -131,6 +137,19 @@ impl PatchRow {
 
     fn btn_labels(&self, lang: Lang) -> Vec<String> {
         match self {
+            PatchRow::Midrop(support) => {
+                let mut buttons = vec![i18n::tr("btn.status", lang).to_owned()];
+                match support {
+                    ops::MiDropSupport::Available => {
+                        buttons.push(i18n::tr("btn.apply", lang).to_owned())
+                    }
+                    ops::MiDropSupport::Restore => {
+                        buttons.push(i18n::tr("btn.revert", lang).to_owned())
+                    }
+                    _ => {}
+                }
+                buttons
+            }
             PatchRow::LegacyRestore => vec![i18n::tr("btn.revert", lang).to_owned()],
             PatchRow::Audio => vec![
                 i18n::tr("btn.wifi", lang).to_string(),
@@ -147,6 +166,16 @@ impl PatchRow {
     fn btn_execute(self, idx: usize, app: &mut App) {
         let lang = app.lang;
         match (self, idx) {
+            (PatchRow::Midrop(_), 0) => {
+                app.start_operation(i18n::tr("patch.midrop", lang).into(), ops::midrop_status)
+            }
+            (PatchRow::Midrop(ops::MiDropSupport::Available), 1) => {
+                app.start_operation(i18n::tr("op.midrop.apply", lang).into(), ops::apply_midrop)
+            }
+            (PatchRow::Midrop(ops::MiDropSupport::Restore), 1) => app.start_operation(
+                i18n::tr("op.midrop.revert", lang).into(),
+                ops::revert_midrop,
+            ),
             (PatchRow::Locale, 0) => {
                 let label = i18n::tr("tui.op.locale.apply", lang).to_string();
                 let region = app.region.clone();
@@ -1011,6 +1040,35 @@ impl Drop for App {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn share_menu_can_be_restored_after_the_client_is_uninstalled() {
+        use ops::MiDropSupport::*;
+        for support in [
+            Available,
+            Restore,
+            Legacy,
+            NeedsDeveloperMode,
+            MissingPayload,
+        ] {
+            let rows = PatchRow::available(ops::Features {
+                midrop: support,
+                ..Default::default()
+            });
+            let row = PatchRow::Midrop(support);
+            assert!(rows.contains(&row));
+            let labels = row.btn_labels(Lang::Zh);
+            assert_eq!(labels[0], "状态");
+            assert_eq!(
+                labels.get(1).map(String::as_str),
+                match support {
+                    Available => Some("应用"),
+                    Restore => Some("还原"),
+                    _ => None,
+                }
+            );
+        }
+    }
 
     #[test]
     fn only_legacy_managers_show_the_model_selector() {

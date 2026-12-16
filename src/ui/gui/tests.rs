@@ -69,6 +69,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.show().unwrap();
         let mut features = ops::Features {
             manager: true,
+            midrop: ops::MiDropSupport::Available,
             continuity: true,
             control_center: true,
             xiaoai: true,
@@ -93,6 +94,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                     },
                 ],
                 lines: [
+                    "MiDropExt · 小米互传：未应用",
                     "XiaomiPCManager 6.0.2.47",
                     "  6.0 剪贴板地区覆盖：未应用",
                     "    当前用户=未设置，系统服务=未设置",
@@ -104,6 +106,16 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                     "    未应用 · 字幕转录",
                     "    未应用 · NFC 分享",
                     "    未应用 · 控制中心智能跟踪入口",
+                    "  设置页功能入口：未应用（0/9 组）",
+                    "    未应用 · 文件服务",
+                    "    未应用 · 会议助手（智能跟踪降噪、会议宽带保护）",
+                    "    未应用 · 异常修复",
+                    "    未应用 · 磁盘空间不足提醒",
+                    "    未应用 · 触控板设置和轻触点击",
+                    "    未应用 · 小米网络模组（需检测到模组）",
+                    "    未应用 · AI 屏幕亮度（保留硬件探测）",
+                    "    未应用 · 屏幕触控（需触摸输入）",
+                    "    未应用 · OSD 数字锁定键通知（NumLock）",
                     "  局域网互联：启动配置 0/3 项就绪，运行中",
                     "  鼠标快捷键: 未应用",
                     "  -- 音频流转广播模式 --",
@@ -120,6 +132,8 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             },
         );
         assert!(app.get_control_center_supported());
+        assert!(app.get_midrop_visible() && app.get_midrop_apply_enabled());
+        assert!(!app.get_midrop_revert_enabled());
         assert!(app.get_continuity_available());
         assert!(app.get_restart_continuity() && app.get_logon_guard());
         assert!(!app.get_legacy_device_supported());
@@ -144,6 +158,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.set_restart_continuity(false);
         app.set_logon_guard(false);
         features.device = ops::DeviceSupport::RestoreOnly;
+        features.midrop = ops::MiDropSupport::Restore;
         show_status(
             &app,
             ops::InstallationStatus {
@@ -152,10 +167,12 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             },
         );
         assert!(app.get_legacy_device_restore());
+        assert!(app.get_midrop_revert_enabled() && !app.get_midrop_apply_enabled());
         assert!(!app.get_restart_continuity() && !app.get_logon_guard());
         snapshot(&app, &format!("restore-{name}"));
         assert!(!app.get_legacy_device_supported());
         features.device = ops::DeviceSupport::Legacy;
+        features.midrop = ops::MiDropSupport::NeedsDeveloperMode;
         features.camera = true;
         features.control_center = false;
         show_status(
@@ -169,12 +186,18 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(!app.get_legacy_device_restore());
         assert!(app.get_legacy_device_supported());
         assert!(app.get_camera_supported());
+        assert!(
+            app.get_midrop_visible()
+                && !app.get_midrop_apply_enabled()
+                && !app.get_midrop_revert_enabled()
+        );
         snapshot(&app, &format!("legacy-{name}"));
         show_status(
             &app,
             ops::InstallationStatus {
                 features: ops::Features {
                     continuity: true,
+                    midrop: ops::MiDropSupport::Available,
                     ..Default::default()
                 },
                 lines: vec![
@@ -192,6 +215,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         snapshot(&app, &format!("standalone-{name}"));
         show_status(&app, ops::InstallationStatus::default());
         assert!(!app.get_continuity_available());
+        assert!(!app.get_midrop_visible());
         app.invoke_apply_locale("日本".into());
         assert_eq!(app.get_last_error(), i18n::tr("region.invalid", lang));
         assert!(!app.get_busy());

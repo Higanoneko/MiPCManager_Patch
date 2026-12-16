@@ -10,6 +10,7 @@ on:
       - Cargo.lock
       - build.rs
       - src/**
+      - midrop/**
       - resources/**
       - assets/**
       - .github/workflows/release.yml
@@ -76,7 +77,7 @@ jobs:
 
       - name: Build release binaries
         shell: pwsh
-        run: cargo build --release --bin MiPCM_CLI --bin MiPCM_GUI
+        run: ./midrop/Build.ps1
 
       - name: Stage release assets
         id: artifact

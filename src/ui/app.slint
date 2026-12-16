@@ -35,6 +35,10 @@ export component AppWindow inherits Window {
     in-out property <bool> restart-continuity: true;
     in-out property <bool> logon-guard: true;
     in-out property <bool> control-center-supported: false;
+    in property <bool> midrop-visible;
+    in property <bool> midrop-apply-enabled;
+    in property <bool> midrop-revert-enabled;
+    in property <string> midrop-hint;
     in-out property <bool> legacy-device-supported: false;
     in-out property <bool> legacy-device-restore: false;
     in-out property <bool> camera-supported: false;
@@ -62,6 +66,9 @@ export component AppWindow inherits Window {
     callback apply-continuity(bool, bool);
     callback revert-continuity(bool);
     callback apply-control-center();
+    callback midrop-status();
+    callback apply-midrop();
+    callback revert-midrop();
     callback revert-control-center();
     callback apply-locale(string);
     callback revert-locale();
@@ -408,6 +415,48 @@ export component AppWindow inherits Window {
                                         text: root.tr("btn.revert");
                                         enabled: root.full-features && !root.busy;
                                         clicked => { root.revert-control-center(); }
+                                    }
+                                }
+                            }
+
+                            if root.midrop-visible: HorizontalLayout {
+                                spacing: 7px;
+                                Text {
+                                    text: root.tr("patch.midrop");
+                                    font-size: 16px;
+                                    vertical-alignment: center;
+                                    min-width: 90px;
+                                }
+                                Text {
+                                    text: root.midrop-hint;
+                                    color: Palette.foreground.with-alpha(0.72);
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    if root.midrop-apply-enabled: Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        primary: true;
+                                        text: root.tr("btn.apply");
+                                        enabled: !root.busy;
+                                        clicked => { root.apply-midrop(); }
+                                    }
+                                    Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        text: root.tr("btn.status");
+                                        enabled: !root.busy;
+                                        clicked => { root.midrop-status(); }
+                                    }
+                                    if root.midrop-revert-enabled: Button {
+                                        height: 30px;
+                                        width: 80px;
+                                        text: root.tr("btn.revert");
+                                        enabled: !root.busy;
+                                        clicked => { root.revert-midrop(); }
                                     }
                                 }
                             }

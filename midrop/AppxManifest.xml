@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+    xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+    xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+    xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    IgnorableNamespaces="com desktop4 desktop5 rescap uap">
+  <Identity Name="Higanoneko.MiPCM.MiDropExt" Publisher="CN=Higanoneko"
+            Version="3.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>MiDropExt · 小米互传</DisplayName>
+    <PublisherDisplayName>Higanoneko</PublisherDisplayName>
+    <Logo>Logo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.28000.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="zh-CN" />
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="MiDrop" Executable="MiDropShare.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="小米互传" Description="发送文件和文件夹到小米互传"
+          BackgroundColor="transparent" Square150x150Logo="Logo.png" Square44x44Logo="Logo.png"
+          AppListEntry="none" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="MiPCM MiDropExt">
+              <com:Class Id="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" Path="mipcm_midrop.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*">
+              <desktop4:Verb Id="MiPCMShare" Clsid="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" />
+            </desktop4:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="MiPCMShare" Clsid="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <uap:Extension Category="windows.shareTarget">
+          <uap:ShareTarget Description="使用小米互传发送">
+            <uap:SupportedFileTypes>
+              <uap:SupportsAnyFileType />
+            </uap:SupportedFileTypes>
+            <uap:DataFormat>StorageItems</uap:DataFormat>
+          </uap:ShareTarget>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

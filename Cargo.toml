@@ -1,3 +1,8 @@
+[workspace]
+members = ["midrop"]
+default-members = ["."]
+resolver = "3"
+
 [package]
 name = "mipcmanager_patch"
 version = "3.0.0"
@@ -40,6 +45,14 @@ slint = { version = "1.18", optional = true, default-features = false, features 
 rfd = { version = "0.17", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10"
+tempfile = "3"
+windows = { version = "0.62", features = [
+    "ApplicationModel",
+    "Management_Deployment",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+] }
 winreg = "0.56"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 windows-sys = { version = "0.61", features = [

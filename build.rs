@@ -1,4 +1,5 @@
 fn main() {
+    configure_midrop();
     println!("cargo:rerun-if-changed=resources/mipcm_patch.rc");
     println!("cargo:rerun-if-changed=resources/mipcm_patch.exe.manifest");
     println!("cargo:rerun-if-changed=resources/mipcm_gui.rc");
@@ -53,4 +54,37 @@ fn main() {
         .manifest_required()
         .unwrap();
     }
+}
+
+// MiDropShare 依赖不含前端的本库。先单独编译它，再把 SDK 校验过的产物嵌入两个前端。
+fn configure_midrop() {
+    println!("cargo:rustc-check-cfg=cfg(midrop_layout)");
+    println!("cargo:rustc-check-cfg=cfg(midrop_signed)");
+    println!("cargo:rerun-if-env-changed=MIPCM_MIDROP_PAYLOAD");
+    if !cfg!(any(feature = "cli", feature = "gui")) {
+        return;
+    }
+    let Some(value) = std::env::var_os("MIPCM_MIDROP_PAYLOAD") else {
+        return;
+    };
+    let path = std::path::absolute(value).expect("MiDropExt 路径无效");
+    let mode = if path.is_dir() {
+        assert_eq!(
+            std::fs::read(path.join("AppxManifest.xml")).unwrap(),
+            include_bytes!("midrop/AppxManifest.xml").as_slice(),
+            "请重新执行 midrop/Build.ps1"
+        );
+        "midrop_layout"
+    } else {
+        assert!(
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("msix"))
+        );
+        "midrop_signed"
+    };
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rustc-env=MIPCM_MIDROP_INPUT={}", path.display());
+    println!("cargo:rustc-cfg={mode}");
 }

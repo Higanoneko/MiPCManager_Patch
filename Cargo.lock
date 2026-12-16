@@ -2769,6 +2769,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mipcm-midrop"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "mipcmanager_patch",
+ "tempfile",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "mipcmanager_patch"
 version = "3.0.0"
 dependencies = [
@@ -2783,11 +2794,13 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
  "sysinfo",
  "tempfile",
  "unicode-segmentation",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]

@@ -3,6 +3,7 @@
 //! - [`continuity`] 配置局域网互联服务的启动顺序与登录检查。
 //! - [`control_center`] 解锁管家 6.0 的控制中心功能，保留真实机型。
 //! - [`locale`] 处理管家 6.0、旧版管家和独立互联的地区设置。
+//! - [`midrop`] 为小米互传提供 Windows 11 右键菜单和系统分享入口。
 //! - [`device`] 处理旧版设备伪装和遗留代理还原。
 //! - [`camera`] 处理旧版管家的摄像头误报。
 //! - [`hotkey`] 支持在快捷键设置页使用鼠标按键。
@@ -18,6 +19,7 @@ pub mod device;
 pub mod hotkey;
 pub(crate) mod legacy_installer;
 pub mod locale;
+pub mod midrop;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchOutcome {

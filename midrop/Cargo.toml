@@ -1,0 +1,45 @@
+[package]
+name = "mipcm-midrop"
+version = "3.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "mipcm_midrop"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "MiDropShare"
+path = "src/main.rs"
+
+[[test]]
+name = "explorer"
+path = "tests/explorer.rs"
+harness = false
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+mipcmanager_patch = { path = "..", default-features = false }
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "ApplicationModel_Activation",
+    "ApplicationModel_DataTransfer_ShareTarget",
+    "Storage",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi"] }

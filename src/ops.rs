@@ -3,6 +3,7 @@
 mod continuity;
 mod control_center;
 mod execution;
+mod midrop;
 mod product;
 mod status;
 mod targets;
@@ -10,6 +11,7 @@ mod targets;
 pub use continuity::*;
 pub use control_center::*;
 pub use execution::{PatchOp, run_patch};
+pub use midrop::*;
 pub use product::*;
 pub use status::*;
 pub use targets::*;

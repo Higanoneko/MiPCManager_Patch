@@ -9,5 +9,7 @@ pub mod pe;
 pub mod powershell;
 pub mod registry;
 
+#[cfg(windows)]
+pub(crate) mod appx;
 pub(crate) mod lock;
 pub(crate) mod service;
