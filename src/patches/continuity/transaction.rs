@@ -40,12 +40,20 @@ fn sync_guard(host: &dyn Host, root: &Path, enabled: bool) -> Result<()> {
 }
 
 /// 保留上次失败的记录，直到每项均恢复成功。每次重试均按当前值校验，不盲目覆盖。
-fn recover(host: &dyn Host, root: &Path, journal: &Journal) -> Result<()> {
+#[derive(Clone, Copy)]
+enum Recovery {
+    Rollback,
+    Retry,
+}
+
+fn recover(host: &dyn Host, root: &Path, journal: &Journal, mode: Recovery) -> Result<()> {
     let Some(attempt) = &journal.attempt else {
         return Ok(());
     };
     let mut failures = Vec::new();
-    if attempt.guard_before != attempt.guard_after
+    // 只在本次写入失败后恢复刚删掉的任务。处理历史记录时，创建任务必须由本次应用明确要求。
+    if (!attempt.guard_before || matches!(mode, Recovery::Rollback))
+        && attempt.guard_before != attempt.guard_after
         && let Err(e) = sync_guard(host, root, attempt.guard_before)
     {
         failures.push(format!("登录检查：{e:#}"));
@@ -150,7 +158,7 @@ fn commit(
     })();
     if let Err(error) = result {
         let mut failures = Vec::new();
-        if let Err(e) = recover(host, root, &journal) {
+        if let Err(e) = recover(host, root, &journal, Recovery::Rollback) {
             failures.push(format!("{e:#}"));
         }
         for member in stopped.into_iter().rev() {
@@ -193,7 +201,7 @@ pub(super) fn run(
     if let Some(journal) = &saved
         && journal.attempt.is_some()
     {
-        recover(host, root, journal)?;
+        recover(host, root, journal, Recovery::Retry)?;
         log.push("已回滚上次未完成的互联操作。".into());
         live = Inventory::read(host)?;
     }

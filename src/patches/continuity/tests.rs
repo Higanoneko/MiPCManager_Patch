@@ -298,3 +298,90 @@ fn login_task_requires_matching_owner_action_and_trigger() {
         ["True", "False", "False", "False"]
     );
 }
+
+#[test]
+fn late_enabling_sso_or_a_dependent_does_not_replace_the_first_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Fake::new();
+    let mut sso = host.services.borrow_mut().remove(SSO).unwrap();
+    sso.config.start = Start::Disabled;
+    sso.pid = None;
+    let mut extra = sso.clone();
+    host.services.borrow_mut().insert(SSO, sso);
+    host.services
+        .borrow_mut()
+        .insert(Member::Handoff.name(), extra.clone());
+    let original = host.live();
+    run(&host, tmp.path(), APPLY, false).unwrap();
+    assert!(!host.live().services[&Member::Core].config.depends_on(SSO));
+    assert_eq!(host.live().services[&Member::Handoff], extra);
+    extra.config.start = Start::Manual;
+    host.services
+        .borrow_mut()
+        .insert(Member::Handoff.name(), extra.clone());
+    host.services
+        .borrow_mut()
+        .get_mut(SSO)
+        .unwrap()
+        .config
+        .start = Start::Auto;
+    run(&host, tmp.path(), APPLY, true).unwrap();
+    assert!(host.live().services[&Member::Core].config.depends_on(SSO));
+    assert!(
+        host.live().services[&Member::Handoff]
+            .config
+            .depends_on(CORE_SERVICE)
+    );
+    assert_eq!(
+        host.events.take(),
+        ["guard true"],
+        "不能隐式启动原本已停止的 MiService"
+    );
+    run(&host, tmp.path(), Action::Revert, false).unwrap();
+    assert_eq!(host.live().services[&Member::Handoff], extra);
+    assert_eq!(
+        host.live().services[&Member::Core],
+        original.services[&Member::Core]
+    );
+    assert_eq!(host.live().sso.unwrap().config.start, Start::Auto);
+}
+
+#[test]
+fn a_later_service_process_clears_the_deferred_restart_without_disruption() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Fake::new();
+    run(&host, tmp.path(), APPLY, false).unwrap();
+    for service in host.services.borrow_mut().values_mut() {
+        service.pid = service.pid.map(|pid| pid + 1000);
+    }
+    host.events.take();
+    run(&host, tmp.path(), APPLY, true).unwrap();
+    assert!(host.events.take().is_empty());
+    let record = state::read(tmp.path(), &host.live()).unwrap().unwrap();
+    assert!(record.state.pending.is_empty());
+    run(&host, tmp.path(), Action::Apply { guard: false }, true).unwrap();
+    assert_eq!(host.events.take(), ["guard false"]);
+    assert_eq!(host.writes.get(), 4);
+}
+
+#[test]
+fn a_revert_retry_does_not_reinstall_an_already_removed_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Fake::new();
+    let mut journal = state::Journal::stable(State {
+        guard: true,
+        ..Default::default()
+    });
+    journal.attempt = Some(state::Attempt {
+        changes: vec![],
+        guard_before: true,
+        guard_after: false,
+    });
+    state::save(tmp.path(), &journal).unwrap();
+    run(&host, tmp.path(), Action::Revert, false).unwrap();
+    assert!(
+        host.events.take().is_empty(),
+        "还原过程中不能重建已删除的任务"
+    );
+    assert!(state::read(tmp.path(), &host.live()).unwrap().is_none());
+}

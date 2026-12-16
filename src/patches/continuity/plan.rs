@@ -28,6 +28,16 @@ pub(super) fn ordered(configs: &BTreeMap<Member, Config>) -> Result<Vec<Member>>
     Ok(result)
 }
 
+/// 运行中的服务可能已经被手动禁用，或其上游已停止。此时不能先停再寄希望于 SCM 恢复。
+pub(super) fn can_restart(config: &Config, live: &Inventory) -> bool {
+    let running = |s: &Snapshot| s.pid.is_some() && s.config.start != Start::Disabled;
+    config.start != Start::Disabled
+        && (!config.depends_on(SSO) || live.sso.as_ref().is_some_and(running))
+        && Member::ALL.iter().all(|dep| {
+            !config.depends_on(dep.name()) || live.services.get(dep).is_some_and(running)
+        })
+}
+
 pub(super) fn plan(
     live: &Inventory,
     state: &State,
@@ -135,15 +145,8 @@ pub(super) fn plan(
         .iter()
         .any(|p| live.services.get(&p.member).and_then(|s| s.pid) == Some(p.pid));
     let need_restart = !changes.is_empty() || (applying && (pending || stuck));
-    let blocked = !conflicts.is_empty()
-        || running.iter().any(|key| {
-            let cfg = &configs[key];
-            cfg.start == Start::Disabled
-                || (cfg.depends_on(SSO) && sso.and_then(|s| s.pid).is_none())
-                || Member::ALL
-                    .iter()
-                    .any(|dep| cfg.depends_on(dep.name()) && !running.contains(dep))
-        });
+    let blocked =
+        !conflicts.is_empty() || running.iter().any(|key| !can_restart(&configs[key], live));
     let restart = if restart && need_restart && !blocked {
         running
     } else {

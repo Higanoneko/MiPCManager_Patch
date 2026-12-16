@@ -25,6 +25,10 @@ fn active_dependents(live: &Inventory) -> Result<Vec<Member>> {
         .iter()
         .map(|(&m, s)| (m, s.config.clone()))
         .collect::<BTreeMap<_, _>>();
+    ensure!(
+        plan::can_restart(&configs[&Member::Core], live),
+        "核心服务或依赖项无法安全重启，未修改地区。请检查服务状态，或使用 --no-kill 手动管理服务"
+    );
     let mut chain = vec![Member::Core];
     for member in plan::ordered(&configs)? {
         let snapshot = &live.services[&member];
@@ -34,8 +38,8 @@ fn active_dependents(live: &Inventory) -> Result<Vec<Member>> {
                 .any(|dependency| snapshot.config.depends_on(dependency.name()))
         {
             ensure!(
-                snapshot.config.start != Start::Disabled,
-                "{} 已禁用但仍在运行，无法保证恢复，未修改地区",
+                plan::can_restart(&snapshot.config, live),
+                "{} 或其依赖项无法安全重启，未修改地区",
                 member.name()
             );
             chain.push(member);
@@ -87,6 +91,35 @@ fn with_dependents<T>(host: &dyn Host, action: impl FnOnce() -> Result<T>) -> Re
 mod tests {
     use super::*;
     use crate::patches::continuity::tests::Fake;
+    #[test]
+    fn locale_does_not_stop_a_service_it_cannot_safely_restart() {
+        let host = Fake::new();
+        host.services.borrow_mut().get_mut(SSO).unwrap().pid = None;
+        host.services
+            .borrow_mut()
+            .get_mut(CORE_SERVICE)
+            .unwrap()
+            .config
+            .dependencies
+            .push(SSO.into());
+        assert!(with_dependents(&host, || Ok(())).is_err());
+        host.services
+            .borrow_mut()
+            .get_mut(CORE_SERVICE)
+            .unwrap()
+            .config
+            .dependencies
+            .clear();
+        host.services
+            .borrow_mut()
+            .get_mut(CORE_SERVICE)
+            .unwrap()
+            .config
+            .start = Start::Disabled;
+        assert!(with_dependents(&host, || Ok(())).is_err());
+        assert!(host.events.take().is_empty());
+    }
+
     #[test]
     fn only_actual_dependents_are_temporarily_stopped_even_when_locale_fails() {
         let host = Fake::new();
