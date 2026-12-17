@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "mipcplus"
-version = "3.0.0"
+version = "3.0.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -2796,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "mipcplus-midrop"
-version = "3.0.0"
+version = "3.0.5"
 dependencies = [
  "anyhow",
  "embed-resource",

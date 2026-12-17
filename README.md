@@ -6,7 +6,7 @@
 
 [下载最新版](https://github.com/Higanoneko/MIPCPlus/releases/latest) · [构建状态](https://github.com/Higanoneko/MIPCPlus/actions/workflows/release.yml) · [技术说明](TechnicalIntroduce.md) · [2.0 归档](https://github.com/Higanoneko/MIPCPlus/tree/archive/2.0)
 
-**小米电脑管家 6.0 的「功能解锁」覆盖控制中心和设置页，保留真实机型。** 驱动、性能调整仍随设备显示。「互联地区」「局域网互联」和「小米互传」各自独立，可以单独应用和还原。
+**MIPCPlus 3.0.5 支持按需选择小米电脑管家 6.0 的控制中心和设置页功能，保留真实机型。** 驱动、性能调整仍随设备显示。「互联地区」「局域网互联」和「小米互传」各自独立，可以单独应用和还原。
 
 原项目 `MiPCManager_Patch` 从 3.0 起更名为 MIPCPlus，主线位于 `main`。旧版恢复记录和 `.orig.bak` 备份可继续使用。升级前请阅读[迁移说明](#从-2x-或其他工具迁移)。
 
@@ -33,9 +33,11 @@
 
 1. 下载并解压 Release 中的 Windows x64 整合包。保存正在处理的工作，打开 `MIPCPlus_GUI.exe`，先查看左侧的安装位置和状态。发布构建包含管理员清单，Windows 可能显示 UAC 提示。
 2. 选择需要的操作。地区示例为 `CN`、`JP`、`US`，默认值为 `CN`。两端地区一致时通常无需应用地区覆盖。
-3. 等待操作结束，查看日志。操作中窗口会阻止关闭，请在结束后再次关闭。如果想撤销，使用同一行的「还原」。操作可能关闭相关进程，按日志提示重新打开应用。
+3. 等待操作结束，查看日志。操作中窗口会阻止关闭，请在结束后再次关闭。撤销时使用对应的「还原」或「还原所选」。操作可能关闭相关进程，按日志提示重新打开应用。
 
 无参数运行 `MIPCPlus_CLI.exe` 进入终端菜单。用方向键选中项目和按钮，按 `Enter` 执行。在互联地区行按 `C` 编辑地区，`S` 查看状态，`R` 刷新，`Q` 退出。
+
+打开「功能解锁 → 选择功能…」，勾选要改动的项目，再点「应用所选」或「还原所选」。每次进入均默认不勾选，右侧的「已应用」表示当前状态。只想还原文件服务时，只勾选这一项即可。终端二级菜单用 ↑↓ 移动、空格勾选，`S` 全选或清空，`A` 应用，`R` 还原，`Esc` 返回。
 
 下载后可用 `Get-FileHash .\MIPCPlus_v*_x64.zip -Algorithm SHA256` 核对发布页上的整包摘要。两个主程序自身未签名，内嵌的互传扩展单独签名。只使用其他功能时无需安装证书。
 
@@ -46,16 +48,18 @@
 ```powershell
 .\MIPCPlus_CLI.exe status
 .\MIPCPlus_CLI.exe control-center status
-.\MIPCPlus_CLI.exe control-center apply
+.\MIPCPlus_CLI.exe control-center apply --feature RemoteFileManager,MeetingAssistant
 .\MIPCPlus_CLI.exe locale status
 .\MIPCPlus_CLI.exe locale apply --region CN
 
 # 需要撤销时选择对应的命令
 .\MIPCPlus_CLI.exe locale revert
-.\MIPCPlus_CLI.exe control-center revert
+.\MIPCPlus_CLI.exe control-center revert --feature RemoteFileManager
 ```
 
-`control-center status` 分开统计控制中心 DLL 和设置页 `main.js`。例如 `7/7` 加 `0/9` 表示七项控制中心判断已应用，九组设置页入口尚未处理。这种情况下可直接再应用一次「功能解锁」，无需先撤销已有的七项补丁。数量随版本而异。
+`--feature` 使用 `control-center status` 列出的英文标识，可重复指定或用逗号分隔。为兼容 3.0.0 的脚本，命令行省略 `--feature` 时仍会全量应用或还原。空值、未知标识和不可用项都会中止本次操作。
+
+`control-center status` 分开统计控制中心 DLL 和设置页 `main.js`。例如 `7/7` 加 `0/9` 表示七项控制中心判断已应用，九组设置页入口尚未处理。可以只选设置页中的项目，保留已有的七项补丁。数量随版本而异。
 
 设置页有文件服务、会议助手、异常修复、磁盘空间不足提醒、触控板、小米网络模组、AI 屏幕亮度、屏幕触控和 NumLock 通知九组。可见性与实际可用性分开，补丁不自动打开文件服务，不授予相机权限，也不替代硬件检测。「鼠标快捷键」共用同一份脚本，可以单独还原。
 
@@ -96,7 +100,7 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 ### 从 2.x 或其他工具迁移
 
 - 若 6.0 已应用旧地区补丁，先执行 `locale revert` 还原 `XCN`，再按需应用新方案。遇到旧补丁提示时请勿叠加修改。
-- 已安装的 6.0 不需要选择机型。发现本工具以前部署的机型代理时，界面单独提供「仅还原」，也可以执行 `device revert`。应用控制中心补丁不会自动删除旧代理。
+- 已安装的 6.0 在运行期不需要选择机型；安装阶段仍会按安装说明使用 `msimg32.dll` 和安装阶段机型。发现本工具以前部署的机型代理时，界面单独提供「仅还原」，也可以执行 `device revert`。应用控制中心补丁不会自动删除旧代理。
 - 本工具的原始备份名以 `.orig.bak` 结尾。其他工具的 `.bak` 不会被接管。若出现「需恢复」「外部修改」或备份不匹配，请保留文件与日志，先用原工具还原，或通过官方安装程序修复。不要用旧版本的 DLL 覆盖升级后的文件。
 
 ### 局域网互联
@@ -131,13 +135,36 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 
 旧版机型表维护在 [devicelist.yaml](src/devicelist/devicelist.yaml)，首项为默认值。自动探测时仅旧版提供设备伪装与摄像头补丁。独立互联按实际安装情况提供地区设置和局域网互联修复，超级小爱独立维护。
 
+## 导出识别和安装日志
+
+遇到识别不到安装包、安装卡住或版本不对时，先在同一个 MIPCPlus 窗口里复现问题，再导出 JSON。怀疑文件名匹配有问题时，把安装包放在工具旁边并点「刷新」。
+
+- **图形界面**在「运行日志」旁点「导出调试日志」。安装等待窗口也能直接导出，安装结束后可以再存一份对照。
+- **终端菜单**在「安装」或「日志」页按 `E`，文件保存在工具旁，日志会显示路径。
+- **命令行**在对应命令里加 `--debug-log`，使用新文件名。失败时仍会尝试导出，并保留原来的失败退出状态。
+
+```powershell
+# 只读探测，不启动安装器
+.\MIPCPlus_CLI.exe status --debug-log .\detection.json
+
+# 以下两条会实际启动安装器，按需选择一条，换成自己的安装包路径
+.\MIPCPlus_CLI.exe install --installer .\XiaomiPCManager.exe --debug-log .\manager.json
+.\MIPCPlus_CLI.exe xiaoai install --installer .\XiaoaiAgent_Setup.exe --debug-log .\xiaoai.json
+```
+
+日志记录候选文件名和匹配结果、版本目录选择依据、安装前后探测、进程号、退出码和错误链。默认仅在本次进程的内存中保留，退出或点击「清空日志」后清除，已导出的文件不受影响。不会自动上传。**文件包含本机路径和工具目录中的 EXE 文件名，分享前请检查用户名等个人信息。** 详见[日志字段说明](TechnicalIntroduce.md#识别和安装诊断)。
+
 ## 安装和卸载
 
 把安装包放到工具旁边，刷新后即可选择。只检查文件名，忽略大小写。管家匹配含 `XiaomiPCManager` 的 `.exe`，小爱匹配含 `XiaoaiAgent` 的 `.exe`，独立互联沿用 `小米互联` 或 `HyperConnect`。例如 `XiaomiPCManager.exe`、`XiaoaiAgent_master_3.5.0.304.exe`、`vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe` 都能识别。
 
 图形界面从下拉列表选包，或手动浏览、输入 URL。终端安装页按 ↑↓ 选择并按 Enter 启动。命令行 `install` 与 `xiaoai install` 在只有一个候选时直接启动，多个时列出供选择，也可用 `--installer` 或 `--url` 指定来源。手选文件名不含 `XiaoaiAgent` 的小爱安装包时仅普通启动，安装完成后可单独应用小爱补丁。
 
-请选择自己信任的安装包。6.0 和版本不明确的管家安装包按普通方式启动。日志中的「已启动」只表示安装进程已创建。完成安装后，请自行确认结果并刷新状态。超级小爱操作结束后，按提示重启电脑。
+**请只选择你信任的安装包。** 管家入口会把手动指定且无法识别的安装包当作管家处理。若文件名含 `XiaoaiAgent`，工具会提示改用超级小爱入口。
+
+安装管家或独立互联时，工具会在安装包旁写入 `msimg32.dll`，设置安装阶段的机型，并将代理加载到安装器中。安装器退出后，这些文件和设置可能保留。管家 6.0 安装完成后按真实机型运行。
+
+管家、独立互联和小爱的安装任务会等待安装器及其可追踪的安装子进程退出。图形界面和终端随后自动刷新状态，取消或报错后也会刷新。退出并不保证安装成功，升级取消后可能仍显示原版本，请核实安装器提示和版本目录。超级小爱操作结束后，按提示重启电脑。
 
 卸载完整版管家或独立互联时，先核对确认窗口中的产品和版本目录。确认后如果检测到产品或版本目录变化，工具会停止卸载，刷新后再确认即可。确认主程序已卸载后，工具才清理对应的登录检查、服务和临时文件。清理失败时会列出异常项，并保留仍在目录中的恢复记录。
 

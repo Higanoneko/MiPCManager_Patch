@@ -4,7 +4,7 @@ default-members = ["."]
 resolver = "3"
 
 [workspace.package]
-version = "3.0.0"
+version = "3.0.5"
 edition = "2024"
 
 [package]

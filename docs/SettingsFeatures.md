@@ -2,7 +2,11 @@
 
 完整版电脑管家的功能入口分布在两个文件中。运行 `control-center status` 可以分别查看 `XiaomiPCManager.dll` 的判断方法和 `dist\static\js\main.js` 的设置页入口。6.0.2.47 的样本分别有 7 个方法和 9 组入口。计数只表示补丁覆盖的条件，同一功能可能出现在多处，实际可用性还取决于设备、服务和用户选择。
 
-已经应用旧版 DLL 补丁的用户可以再次执行 `control-center apply` 补齐设置页。重启管家后，到**设备互联 → 更多功能 → 文件服务**查看开关。互联总开关关闭时，仍需先按管家的提示启用互联。补丁不会启用文件服务、更改共享内容或建立设备配对。
+3.0.5 在「功能解锁 → 选择功能…」中分别显示控制中心和设置页项目。每组作为一个整体应用或还原。已经应用控制中心补丁的用户可以只勾选「文件服务」，或使用 `control-center apply --feature RemoteFileManager`。撤销这一项用 `control-center revert --feature RemoteFileManager`。重启管家后，到**设备互联 → 更多功能 → 文件服务**查看开关。互联总开关关闭时，仍需先按管家的提示启用互联。补丁不会启用文件服务、更改共享内容或建立设备配对。
+
+![3.0.5 功能选择界面，使用模拟状态](../assets/MIPCPlus_Controls_3.png)
+
+图中勾选了智能跟踪拾音和会议助手。点击「应用所选」会保留已应用的智能跟踪拾音并应用会议助手。点击「还原所选」则会撤销智能跟踪拾音。未勾选的文件服务和屏幕触控始终保留。
 
 ## 6.0.2.47 的 9 组设置
 
@@ -36,7 +40,7 @@
 ## 文件与还原
 
 - 只在 6.0 版本目录中联动设置页，优先使用版本根目录的 `dist\static\js\main.js`，其次使用同版本 `MiSmartShare` 下的脚本。单独指定版本目录外的 DLL 时仅处理该 DLL。
-- DLL 和脚本经同一次文件事务预检和写入，写入失败时尝试回滚。设置页和鼠标快捷键共用首次生成的 `main.js.orig.bak`，可以任意顺序应用和还原。
+- 仅预检选择涉及的文件。跨 DLL 和脚本的选择经同一次文件事务写入，写入失败时尝试回滚。设置页和鼠标快捷键共用首次生成的 `main.js.orig.bak`，可以任意顺序应用和还原。
 - 设置页补丁在原条件外添加带版本标记的括号。还原时只移除核对过的包装，保留快捷键和无关编辑。已有标记损坏、缺失原始脚本备份或条件与备份不符时停止写入。
 - 若应用前 DLL 已由其他工具修改且没有原始备份，工具不会补建假的原件。此时还原只撤销可验证的设置页修改并提示保留 DLL。
 
@@ -51,4 +55,4 @@ cargo test --locked --no-default-features --features cli --test control_center -
 cargo test --locked --no-default-features --features cli --lib -- --include-ignored patches::control_center::settings patches::hotkey infra::bytes
 ```
 
-[集成测试](../tests/control_center.rs)在临时目录验证旧补丁升级、重复应用、两种补丁的四种先后顺序、文件占用回滚和逐字节还原。实样脚本只用 `node --check` 做语法检查。行为测试执行的是[合成页面](../tests/fixtures/Settings.js)和[模拟接口](../tests/fixtures/SettingsProbe.cjs)。这些检查没有启动管家，也没有验证真实硬件上的服务响应。
+[集成测试](../tests/control_center.rs)在临时目录验证 16 个选项的逐项应用与还原、旧补丁升级、重复应用、两种补丁的四种先后顺序、文件占用回滚和逐字节还原。实样脚本只用 `node --check` 做语法检查。行为测试执行的是[合成页面](../tests/fixtures/Settings.js)和[模拟接口](../tests/fixtures/SettingsProbe.cjs)。这些检查没有启动管家，也没有验证真实硬件上的服务响应。

@@ -17,7 +17,7 @@ MiPCM 3.0 测试版可直接迁移。工具先注册 MIPCPlus，再确认新包�
 
 ## 互传图标
 
-小米电脑管家 6.0.2.47 的经典右键菜单为文件和文件夹返回同一个 `MiSmartShare\Assets\midrop_logo.ico`。MIPCPlus 3.0.0 的 Windows 11 右键菜单和 `MiDropShare.exe` 使用这份[多尺寸 ICO](../assets/MiDrop.ico)，系统分享入口使用从中原样取出的 [256 × 256 PNG](../assets/MiDrop.png)。两份资源都随扩展签名，打开菜单时不需要查找小米安装目录。MIPCPlus 主程序仍使用原图标。
+小米电脑管家 6.0.2.47 的经典右键菜单为文件和文件夹返回同一个 `MiSmartShare\Assets\midrop_logo.ico`。MIPCPlus 的 Windows 11 右键菜单和 `MiDropShare.exe` 使用这份[多尺寸 ICO](../assets/MiDrop.ico)，系统分享入口使用从中原样取出的 [256 × 256 PNG](../assets/MiDrop.png)。两份资源都随扩展签名，打开菜单时不需要查找小米安装目录。MIPCPlus 主程序仍使用原图标。
 
 「保留小米原生菜单」指还原时只移除本工具添加的 Windows 11 右键菜单和系统分享入口。小米在「显示更多选项」中注册的命令仍由它自己的安装程序管理。
 
