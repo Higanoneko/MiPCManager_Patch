@@ -1049,6 +1049,7 @@ mod tests {
             Restore,
             Legacy,
             NeedsDeveloperMode,
+            NeedsCertificate,
             MissingPayload,
         ] {
             let rows = PatchRow::available(ops::Features {

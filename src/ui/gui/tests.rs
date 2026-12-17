@@ -192,6 +192,20 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                 && !app.get_midrop_revert_enabled()
         );
         snapshot(&app, &format!("legacy-{name}"));
+        features.midrop = ops::MiDropSupport::NeedsCertificate;
+        show_status(
+            &app,
+            ops::InstallationStatus {
+                features,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            app.get_midrop_hint(),
+            i18n::tr("patch.midrop.certificate", lang)
+        );
+        assert!(app.get_midrop_visible() && !app.get_midrop_apply_enabled());
+        snapshot(&app, &format!("certificate-{name}"));
         show_status(
             &app,
             ops::InstallationStatus {

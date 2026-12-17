@@ -1,19 +1,30 @@
 # Build using Windows PowerShell 5.1 or pwsh on an x64 MSVC toolchain.
 # -ExtensionOnly creates the SDK-validated layout and the MSIX for offline signing.
 # -SignedMsix accepts a previously signed copy and never enables development mode.
-[CmdletBinding()]
+# -SelfSigned builds a local release with a one-time signer and a public .cer.
+[CmdletBinding(DefaultParameterSetName = 'Development')]
 param(
     [string]$TargetDir = 'target',
     [switch]$ExtensionOnly,
-    [string]$SignedMsix
+    [Parameter(Mandatory, ParameterSetName = 'Signed')]
+    [ValidateNotNullOrEmpty()]
+    [string]$SignedMsix,
+    [Parameter(Mandatory, ParameterSetName = 'Local')]
+    [switch]$SelfSigned
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $oldPayload = $env:MIPCM_MIDROP_PAYLOAD
+$oldCertificate = $env:MIPCM_MIDROP_LOCAL_CERTIFICATE
 Push-Location -LiteralPath $repo
 try {
     $env:MIPCM_MIDROP_PAYLOAD = $null
+    $env:MIPCM_MIDROP_LOCAL_CERTIFICATE = $null
+    if ($SelfSigned) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7 for -SelfSigned.' }
+        . (Join-Path $PSScriptRoot 'LocalRelease.ps1')
+    }
     if (!(rustc -vV | Select-String '^host: x86_64-pc-windows-msvc$')) {
         throw 'MiDropExt requires x64 Windows and the MSVC toolchain.'
     }
@@ -70,14 +81,46 @@ try {
         $msix = Join-Path $out 'MiDropExt.msix'
         & $sdk.FullName pack /d $payload /p $msix /o /h SHA256
         if ($LASTEXITCODE -ne 0) { throw 'The Windows SDK rejected the extension package.' }
-        Write-Host "Unsigned MSIX for signing: $msix"
+        if ($SelfSigned) {
+            $release = Join-Path $out ("release-$version-" + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff'))
+            [void](New-Item -Path $release -ItemType Directory)
+            $signed = Join-Path $release 'MiDropExt.msix'
+            $certPath = Join-Path $release 'MiDropExt.cer'
+            $signTool = Join-Path $sdk.Directory.FullName 'signtool.exe'
+            Copy-Item -LiteralPath $msix -Destination $signed
+            New-MiDropLocalSignature $signed $certPath $package.Package.Identity.Publisher $signTool
+            Confirm-MiDropLocalPackage $signed $certPath $inputs
+            $payload = $signed
+            $env:MIPCM_MIDROP_LOCAL_CERTIFICATE = $certPath
+            Write-Host "Local release directory: $release"
+        } else {
+            Write-Host "Unsigned MSIX for signing: $msix"
+        }
     }
     if (!$ExtensionOnly) {
         $env:MIPCM_MIDROP_PAYLOAD = $payload
         & cargo build --locked --release --target-dir $target --bin MiPCM_CLI --bin MiPCM_GUI
         if ($LASTEXITCODE -ne 0) { throw 'Unable to embed MiDropExt' }
     }
+    if ($SelfSigned) {
+        $shared = [ordered]@{
+            'MiDropExt.cer' = $certPath
+            'Install.zh-CN.txt' = Join-Path $PSScriptRoot 'Install.zh-CN.txt'
+            'NOTICE.txt' = Join-Path $PSScriptRoot 'NOTICE.txt'
+            'LICENSE' = Join-Path $repo 'LICENSE'
+        }
+        Write-MiDropArchive (Join-Path $release "MiDropExt_v${version}_x64.zip") ($shared + @{
+            'MiDropExt.msix' = $signed
+        })
+        if (!$ExtensionOnly) {
+            Write-MiDropArchive (Join-Path $release "MiPCM_Patch_v${version}_x64.zip") ($shared + @{
+                'MiPCM_CLI.exe' = Join-Path $target 'release\MiPCM_CLI.exe'
+                'MiPCM_GUI.exe' = Join-Path $target 'release\MiPCM_GUI.exe'
+            })
+        }
+    }
 } finally {
     $env:MIPCM_MIDROP_PAYLOAD = $oldPayload
+    $env:MIPCM_MIDROP_LOCAL_CERTIFICATE = $oldCertificate
     Pop-Location
 }

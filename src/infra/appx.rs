@@ -39,6 +39,45 @@ pub(crate) fn with_manager<T: Send + 'static>(
 
 pub(crate) struct Packages(PackageManager);
 
+/// 只读检查本机「受信任的人」中的完整 DER 内容。Windows 部署时仍会独立验证签名。
+#[cfg(any(midrop_local_certificate, test))]
+pub(crate) fn trusted_people_contains(der: &[u8]) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
+        CERT_SYSTEM_STORE_LOCAL_MACHINE, CertCloseStore, CertEnumCertificatesInStore,
+        CertFreeCertificateContext, CertOpenStore,
+    };
+    // SAFETY: 不创建证书库。枚举会释放上一次返回的上下文，提前退出时自行释放。
+    // 比较借用的证书字节只在当前上下文仍然存活时进行。
+    unsafe {
+        let store = CertOpenStore(
+            CERT_STORE_PROV_SYSTEM_W,
+            0,
+            0,
+            CERT_SYSTEM_STORE_LOCAL_MACHINE
+                | CERT_STORE_READONLY_FLAG
+                | CERT_STORE_OPEN_EXISTING_FLAG,
+            windows_sys::core::w!("TrustedPeople").cast(),
+        );
+        if store.is_null() {
+            return false;
+        }
+        let mut current = CertEnumCertificatesInStore(store, std::ptr::null());
+        while let Some(cert) = current.as_ref() {
+            if !cert.pbCertEncoded.is_null()
+                && cert.cbCertEncoded as usize == der.len()
+                && std::slice::from_raw_parts(cert.pbCertEncoded, der.len()) == der
+            {
+                CertFreeCertificateContext(current);
+                break;
+            }
+            current = CertEnumCertificatesInStore(store, current);
+        }
+        CertCloseStore(store, 0);
+        !current.is_null()
+    }
+}
+
 impl Packages {
     pub fn query(&self, name: &str, publisher: &str) -> Result<Option<Package>> {
         let packages = self.0.FindPackagesByUserSecurityIdNamePublisher(
@@ -121,6 +160,11 @@ fn file_uri(path: &Path) -> Result<Uri> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_data_does_not_match_a_trusted_certificate() {
+        assert!(!trusted_people_contains(b"invalid certificate"));
+    }
 
     #[test]
     fn escaped_file_uri_keeps_unicode_and_fragment_characters() {

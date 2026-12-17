@@ -21,6 +21,12 @@ pub enum Distribution {
     Signed,
 }
 
+#[derive(Debug)]
+pub struct LocalCertificate {
+    pub sha256: String,
+    pub trusted: bool,
+}
+
 /// 包注册与客户端可用性独立，卸载管家后仍能撤销菜单。
 #[derive(Debug)]
 pub struct Status {
@@ -30,6 +36,7 @@ pub struct Status {
     pub supported: bool,
     pub developer_mode: bool,
     pub distribution: Distribution,
+    pub local_certificate: Option<LocalCertificate>,
     pub client: Option<Client>,
     pub pending_cleanup: bool,
 }

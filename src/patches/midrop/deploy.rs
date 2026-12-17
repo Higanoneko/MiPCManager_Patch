@@ -65,10 +65,26 @@ fn supported() -> Result<bool> {
     Ok(build >= 22000 && arch == PROCESSOR_ARCHITECTURE_AMD64)
 }
 
+fn local_certificate() -> Option<super::LocalCertificate> {
+    #[cfg(midrop_local_certificate)]
+    {
+        use sha2::{Digest, Sha256};
+        const DER: &[u8] = include_bytes!(env!("MIPCM_MIDROP_DER"));
+        Some(super::LocalCertificate {
+            sha256: format!("{:X}", Sha256::digest(DER)),
+            trusted: appx::trusted_people_contains(DER),
+        })
+    }
+    #[cfg(not(midrop_local_certificate))]
+    None
+}
+
 fn inspect(host: &Packages, root: &Path) -> Result<Status> {
     let package = host.package()?;
     let legacy = host.query(LEGACY, "CN=cnbluefire")?.is_some();
-    let mut healthy = package.as_ref().is_some_and(|item| item.healthy);
+    let mut healthy = package.as_ref().is_some_and(|item| {
+        item.healthy && (EMBEDDED.mode == Distribution::Missing || same(item, root, EMBEDDED))
+    });
     if let Some(item) = &package
         && item.development
     {
@@ -87,6 +103,7 @@ fn inspect(host: &Packages, root: &Path) -> Result<Status> {
             "AllowDevelopmentWithoutDevLicense",
         )? == Some(1),
         distribution: EMBEDDED.mode,
+        local_certificate: local_certificate(),
         client: detect_client(),
         pending_cleanup: package.is_none() && payload::pending(root)?,
     })
@@ -114,7 +131,15 @@ fn preflight(status: &Status) -> Result<()> {
             status.developer_mode,
             "此构建使用开发注册，需要系统已开启开发者模式，或改用内嵌签名 MSIX 的版本。未改变系统设置"
         ),
-        Distribution::Signed => {}
+        Distribution::Signed => {
+            if let Some(cert) = &status.local_certificate {
+                ensure!(
+                    cert.trusted,
+                    "未在本地计算机的「受信任的人」中找到随包证书，请先核对 MiDropExt.cer 的 SHA-256（{}）。工具不会自动安装证书。",
+                    cert.sha256
+                );
+            }
+        }
     }
     Ok(())
 }

@@ -61,6 +61,7 @@ fn ready() -> Status {
         supported: true,
         developer_mode: true,
         distribution: Distribution::Development,
+        local_certificate: None,
         pending_cleanup: false,
         client: Some(super::super::Client {
             launcher: "fixture".into(),
@@ -132,6 +133,35 @@ fn disabled_development_mode_legacy_or_missing_client_do_not_stage_any_files() -
     };
     install(&host, &root, &status, SIGNED)?;
     assert!(!host.package()?.unwrap().path.exists());
+    assert!(!root.exists());
+    assert!(remove(&host, &root)?);
+    Ok(())
+}
+
+#[test]
+fn self_signed_release_needs_its_exact_certificate_even_with_developer_mode() -> Result<()> {
+    use super::super::LocalCertificate;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("MiDropExt");
+    let host = Fake::default();
+    let mut status = Status {
+        distribution: Distribution::Signed,
+        local_certificate: Some(LocalCertificate {
+            sha256: "ABCD".into(),
+            trusted: false,
+        }),
+        ..ready()
+    };
+    let error = install(&host, &root, &status, SIGNED).unwrap_err();
+    assert!(error.to_string().contains("ABCD"));
+    assert_eq!(host.calls.get(), 0);
+    assert!(!root.exists());
+    status.developer_mode = false;
+    status.local_certificate.as_mut().unwrap().trusted = true;
+    assert_eq!(
+        install(&host, &root, &status, SIGNED)?,
+        PatchOutcome::Patched
+    );
     assert!(!root.exists());
     assert!(remove(&host, &root)?);
     Ok(())

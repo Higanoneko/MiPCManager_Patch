@@ -60,7 +60,9 @@ fn main() {
 fn configure_midrop() {
     println!("cargo:rustc-check-cfg=cfg(midrop_layout)");
     println!("cargo:rustc-check-cfg=cfg(midrop_signed)");
+    println!("cargo:rustc-check-cfg=cfg(midrop_local_certificate)");
     println!("cargo:rerun-if-env-changed=MIPCM_MIDROP_PAYLOAD");
+    println!("cargo:rerun-if-env-changed=MIPCM_MIDROP_LOCAL_CERTIFICATE");
     if !cfg!(any(feature = "cli", feature = "gui")) {
         return;
     }
@@ -82,6 +84,19 @@ fn configure_midrop() {
                     .extension()
                     .is_some_and(|v| v.eq_ignore_ascii_case("msix"))
         );
+        if let Some(value) = std::env::var_os("MIPCM_MIDROP_LOCAL_CERTIFICATE") {
+            let cert = std::path::absolute(value).expect("MiDropExt 公钥证书路径无效");
+            assert!(
+                cert.is_file()
+                    && cert
+                        .extension()
+                        .is_some_and(|v| v.eq_ignore_ascii_case("cer")),
+                "只接受本次签名生成的 .cer 公钥证书"
+            );
+            println!("cargo:rerun-if-changed={}", cert.display());
+            println!("cargo:rustc-env=MIPCM_MIDROP_DER={}", cert.display());
+            println!("cargo:rustc-cfg=midrop_local_certificate");
+        }
         "midrop_signed"
     };
     println!("cargo:rerun-if-changed={}", path.display());

@@ -12,6 +12,7 @@ pub enum MiDropSupport {
     Hidden,
     Available,
     NeedsDeveloperMode,
+    NeedsCertificate,
     Legacy,
     MissingPayload,
     Restore,
@@ -23,6 +24,7 @@ impl MiDropSupport {
             Self::Legacy => "patch.midrop.legacy",
             Self::MissingPayload => "patch.midrop.missing",
             Self::NeedsDeveloperMode => "patch.midrop.dev",
+            Self::NeedsCertificate => "patch.midrop.certificate",
             Self::Restore => "patch.midrop.restore",
             Self::Hidden | Self::Available => "patch.midrop.desc",
         }
@@ -42,6 +44,14 @@ pub(super) fn availability(status: &Status) -> MiDropSupport {
             Distribution::Development if !status.developer_mode => {
                 MiDropSupport::NeedsDeveloperMode
             }
+            Distribution::Signed
+                if status
+                    .local_certificate
+                    .as_ref()
+                    .is_some_and(|c| !c.trusted) =>
+            {
+                MiDropSupport::NeedsCertificate
+            }
             _ => MiDropSupport::Available,
         }
     }
@@ -56,6 +66,7 @@ fn summary(status: &Status) -> String {
         MiDropSupport::Available => "未应用",
         MiDropSupport::MissingPayload => "当前构建未内嵌扩展",
         MiDropSupport::NeedsDeveloperMode => "开发包需开启开发者模式或使用签名版",
+        MiDropSupport::NeedsCertificate => "本机尚未信任随包证书，请查看状态并核对指纹",
         MiDropSupport::Hidden if !status.supported => "需要 Windows 11 x64",
         MiDropSupport::Hidden => "未找到小米互联客户端",
     };
@@ -78,10 +89,20 @@ pub fn midrop_status() -> Result<Vec<String>> {
                 "开发注册（系统未开启开发者模式）"
             }
         }
+        Distribution::Signed if status.local_certificate.is_some() => "自签名 MSIX",
         Distribution::Signed => "签名 MSIX",
         Distribution::Missing => "未内嵌，请使用 midrop/Build.ps1 构建",
     };
     lines.push(format!("  内嵌方式：{distribution}"));
+    if let Some(cert) = &status.local_certificate {
+        lines.push(format!("  MiDropExt.cer SHA-256：{}", cert.sha256));
+        lines.push(if cert.trusted {
+            "  已在本地计算机的「受信任的人」中找到匹配的证书。".into()
+        } else {
+            "  未找到匹配证书。确认来源和指纹后可手动导入「本地计算机 → 受信任的人」，然后刷新。"
+                .into()
+        });
+    }
     if let Some(version) = status.installed {
         lines.push(format!("  当前用户的扩展版本：{version}"));
     }
