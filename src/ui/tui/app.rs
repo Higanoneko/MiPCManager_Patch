@@ -139,25 +139,11 @@ impl PatchRow {
     fn btn_labels(&self, lang: Lang) -> Vec<String> {
         match self {
             PatchRow::ControlCenter => vec![i18n::tr("control.choose", lang).to_owned()],
-            PatchRow::Midrop(support) => {
-                let mut buttons = vec![i18n::tr("btn.status", lang).to_owned()];
-                match support {
-                    ops::MiDropSupport::NeedsCertificate => {
-                        buttons.push(i18n::tr("btn.midrop.trust", lang).to_owned())
-                    }
-                    ops::MiDropSupport::Available => {
-                        buttons.push(i18n::tr("btn.apply", lang).to_owned())
-                    }
-                    ops::MiDropSupport::Migrate => {
-                        buttons.push(i18n::tr("btn.midrop.migrate", lang).to_owned())
-                    }
-                    ops::MiDropSupport::Restore => {
-                        buttons.push(i18n::tr("btn.revert", lang).to_owned())
-                    }
-                    _ => {}
-                }
-                buttons
-            }
+            PatchRow::Midrop(support) => support
+                .action()
+                .into_iter()
+                .map(|action| i18n::tr(action.label_key(), lang).to_owned())
+                .collect(),
             PatchRow::LegacyRestore => vec![i18n::tr("btn.revert", lang).to_owned()],
             PatchRow::Audio => vec![
                 i18n::tr("btn.wifi", lang).to_string(),
@@ -174,30 +160,30 @@ impl PatchRow {
     fn btn_execute(self, idx: usize, app: &mut App) {
         let lang = app.lang;
         match (self, idx) {
-            (PatchRow::Midrop(_), 0) => {
-                app.start_operation(i18n::tr("patch.midrop", lang).into(), ops::midrop_status)
-            }
-            (PatchRow::Midrop(ops::MiDropSupport::NeedsCertificate), 1) => {
-                match ops::prepare_midrop_trust() {
-                    Ok(Some(plan)) => {
-                        app.confirmation_visible = false;
-                        app.confirm_mode = Some(Confirmation::Trust(plan));
+            (PatchRow::Midrop(support), 0) => match support.action() {
+                Some(ops::MiDropAction::Trust) => {
+                    match ops::prepare_midrop_trust() {
+                        Ok(Some(plan)) => {
+                            app.confirmation_visible = false;
+                            app.confirm_mode = Some(Confirmation::Trust(plan));
+                        }
+                        Ok(None) => {
+                            app.log.push(i18n::tr("midrop.trust.already", lang).into());
+                            app.refresh_status();
+                        }
+                        Err(error) => app.log.push(format!("✗ {error:#}")),
                     }
-                    Ok(None) => {
-                        app.log.push(i18n::tr("midrop.trust.already", lang).into());
-                        app.refresh_status();
-                    }
-                    Err(error) => app.log.push(format!("✗ {error:#}")),
+                    app.log_offset = 0;
                 }
-                app.log_offset = 0;
-            }
-            (PatchRow::Midrop(ops::MiDropSupport::Available | ops::MiDropSupport::Migrate), 1) => {
-                app.start_operation(i18n::tr("op.midrop.apply", lang).into(), ops::apply_midrop)
-            }
-            (PatchRow::Midrop(ops::MiDropSupport::Restore), 1) => app.start_operation(
-                i18n::tr("op.midrop.revert", lang).into(),
-                ops::revert_midrop,
-            ),
+                Some(ops::MiDropAction::Add | ops::MiDropAction::Migrate) => {
+                    app.start_operation(i18n::tr("op.midrop.apply", lang).into(), ops::apply_midrop)
+                }
+                Some(ops::MiDropAction::Remove) => app.start_operation(
+                    i18n::tr("op.midrop.revert", lang).into(),
+                    ops::revert_midrop,
+                ),
+                None => {}
+            },
             (PatchRow::Locale, 0) => {
                 let label = i18n::tr("tui.op.locale.apply", lang).to_string();
                 let region = app.region.clone();
@@ -1219,6 +1205,26 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
+    fn missing_midrop_payload_keeps_reason_visible_without_an_action() {
+        let mut app = App::new(Lang::Zh, || ops::InstallationStatus {
+            features: ops::Features {
+                midrop: ops::MiDropSupport::MissingPayload,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Right);
+        app.handle_key(KeyCode::Enter);
+        assert!(app.operation.is_none());
+        let mut terminal = Terminal::new(TestBackend::new(115, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        // ratatui 的宽字符在测试缓冲中占两个单元，后一格为空格。
+        let text = screen_text(&terminal).replace(' ', "");
+        assert!(text.contains("未内嵌MiDropExt"), "实际内容为 {text}");
+    }
+
+    #[test]
     fn share_menu_can_be_restored_after_the_client_is_uninstalled() {
         use ops::MiDropSupport::*;
         for support in [
@@ -1237,17 +1243,15 @@ mod tests {
             let row = PatchRow::Midrop(support);
             assert!(rows.contains(&row));
             let labels = row.btn_labels(Lang::Zh);
-            assert_eq!(labels[0], "状态");
-            assert_eq!(
-                labels.get(1).map(String::as_str),
-                match support {
-                    Available => Some("应用"),
-                    Migrate => Some("迁移"),
-                    NeedsCertificate => Some("安装证书"),
-                    Restore => Some("还原"),
-                    _ => None,
-                }
-            );
+            let expected = match support {
+                Available => vec!["添加入口"],
+                Migrate => vec!["迁移入口"],
+                NeedsCertificate => vec!["安装证书"],
+                Restore => vec!["移除入口"],
+                _ => vec![],
+            };
+            assert_eq!(labels, expected, "{support:?}");
+            assert_eq!(row.btn_labels(Lang::En).len(), expected.len());
         }
     }
 

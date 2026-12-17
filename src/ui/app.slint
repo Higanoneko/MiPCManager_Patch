@@ -44,7 +44,7 @@ export component AppWindow inherits Window {
     in-out property <bool> control-center-supported: false;
     in property <bool> midrop-visible;
     in property <bool> midrop-apply-enabled;
-    in property <bool> midrop-migrate;
+    in property <string> midrop-action-label;
     in property <bool> midrop-trust-enabled;
     in property <bool> midrop-revert-enabled;
     in property <string> midrop-hint;
@@ -86,10 +86,20 @@ export component AppWindow inherits Window {
         root.select-controls(false);
         root.show-controls = false;
     }
-    callback midrop-status();
     callback request-midrop-trust();
     callback apply-midrop();
     callback revert-midrop();
+    public function run-midrop() {
+        if (!root.busy && !root.show-confirm) {
+            if (root.midrop-trust-enabled) {
+                root.request-midrop-trust();
+            } else if (root.midrop-apply-enabled) {
+                root.apply-midrop();
+            } else if (root.midrop-revert-enabled) {
+                root.revert-midrop();
+            }
+        }
+    }
     callback apply-locale(string);
     callback revert-locale();
     callback apply-device(string);
@@ -452,37 +462,13 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                 }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    if root.midrop-trust-enabled: Button {
-                                        height: 30px;
-                                        min-width: 96px;
-                                        text: root.tr("btn.midrop.trust");
-                                        enabled: !root.busy && !root.show-confirm;
-                                        clicked => { root.request-midrop-trust(); }
-                                    }
-                                    if root.midrop-apply-enabled: Button {
-                                        height: 30px;
-                                        width: 80px;
-                                        primary: true;
-                                        text: root.tr(root.midrop-migrate ? "btn.midrop.migrate" : "btn.apply");
-                                        enabled: !root.busy;
-                                        clicked => { root.apply-midrop(); }
-                                    }
-                                    Button {
-                                        height: 30px;
-                                        width: 80px;
-                                        text: root.tr("btn.status");
-                                        enabled: !root.busy;
-                                        clicked => { root.midrop-status(); }
-                                    }
-                                    if root.midrop-revert-enabled: Button {
-                                        height: 30px;
-                                        width: 80px;
-                                        text: root.tr("btn.revert");
-                                        enabled: !root.busy;
-                                        clicked => { root.revert-midrop(); }
-                                    }
+                                if root.midrop-action-label != "": Button {
+                                    height: 30px;
+                                    width: 166px;
+                                    primary: root.midrop-apply-enabled;
+                                    text: root.midrop-action-label;
+                                    enabled: !root.busy && !root.show-confirm;
+                                    clicked => { root.run-midrop(); }
                                 }
                             }
 

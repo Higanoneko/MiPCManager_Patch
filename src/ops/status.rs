@@ -126,15 +126,20 @@ fn detect_installation() -> InstallationStatus {
             "xiaoai": xiaoai_root.as_deref().map(Path::to_string_lossy),
         }),
     );
+    // 同一次探测提供摘要和详情。摘要置顶，不让长指纹和路径挤走版本与功能状态。
+    let mut midrop_details = Vec::new();
     match super::midrop::probe().inspect_err(|e| diagnostics::detection_error("midrop", e)) {
-        Ok((support, line)) if support != super::MiDropSupport::Hidden => {
+        Ok((support, lines)) if support != super::MiDropSupport::Hidden => {
             status.features.midrop = support;
-            out.push(line);
+            let mut lines = lines.into_iter();
+            out.extend(lines.next());
+            midrop_details.extend(lines);
         }
         Ok(_) => {}
         Err(error) => out.push(format!("MiDropExt：无法读取扩展状态（{error:#}）")),
     }
     if manager_root.is_none() && continuity_root.is_none() && xiaoai_root.is_none() {
+        out.extend(midrop_details);
         out.push("未探测到安装目录（可用 --dll/--dir 手动指定）。".to_string());
         return status;
     }
@@ -199,6 +204,11 @@ fn detect_installation() -> InstallationStatus {
             }
             Err(error) => out.push(format!("（无法确定版本目录：{error}）")),
         }
+    }
+    if !midrop_details.is_empty() {
+        out.push(String::new());
+        out.push("-- 小米互传详情 --".into());
+        out.extend(midrop_details);
     }
     status
 }

@@ -49,6 +49,51 @@ fn wait_for_completion(app: &AppWindow) {
     assert!(!app.get_busy(), "后台操作未能结束");
 }
 
+/// 只接收 Slint 分发的动作，确保按钮文案与点击行为一致，不调用系统部署接口。
+fn check_midrop_actions() {
+    use ops::MiDropSupport::*;
+    let app = build_window(i18n::Lang::Zh);
+    let called = Rc::new(std::cell::Cell::new(""));
+    let record = |action| {
+        let called = Rc::clone(&called);
+        move || called.set(action)
+    };
+    app.on_request_midrop_trust(record("trust"));
+    app.on_apply_midrop(record("add"));
+    app.on_revert_midrop(record("remove"));
+    for (support, label, action) in [
+        (Available, "添加入口", "add"),
+        (Restore, "移除入口", "remove"),
+        (Migrate, "迁移入口", "add"),
+        (NeedsCertificate, "安装证书", "trust"),
+        (InvalidCertificate, "", ""),
+        (Legacy, "", ""),
+        (MissingPayload, "", ""),
+        (Hidden, "", ""),
+    ] {
+        show_status(
+            &app,
+            ops::InstallationStatus {
+                features: ops::Features {
+                    midrop: support,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.get_midrop_action_label(), label);
+        app.set_busy(true);
+        app.invoke_run_midrop();
+        app.set_busy(false);
+        app.set_show_confirm(true);
+        app.invoke_run_midrop();
+        app.set_show_confirm(false);
+        assert_eq!(called.get(), "");
+        app.invoke_run_midrop();
+        assert_eq!(called.take(), action);
+    }
+}
+
 #[test]
 fn renders_version_specific_actions_and_serializes_background_work() {
     // 每个进程只能安装一次带事件循环的测试后端。
@@ -62,6 +107,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     let app = build_window(i18n::Lang::Zh);
     app.window().set_size(slint::LogicalSize::new(1280., 720.));
     app.show().unwrap();
+    check_midrop_actions();
     for (lang, name, width) in [(i18n::Lang::Zh, "cn", 1280), (i18n::Lang::En, "en", 1100)] {
         let app = build_window(lang);
         app.window()
@@ -120,7 +166,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                     },
                 ],
                 lines: [
-                    "MiDropExt · 小米互传：未应用",
+                    "MiDropExt · 小米互传：未添加入口",
                     "XiaomiPCManager 6.0.2.47",
                     "  6.0 剪贴板地区覆盖：未应用",
                     "    当前用户=未设置，系统服务=未设置",
@@ -159,6 +205,10 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         );
         assert!(app.get_control_center_supported());
         assert!(app.get_midrop_visible() && app.get_midrop_apply_enabled());
+        assert_eq!(
+            app.get_midrop_action_label(),
+            i18n::tr("btn.midrop.add", lang)
+        );
         assert!(!app.get_midrop_trust_enabled());
         assert!(!app.get_midrop_revert_enabled());
         assert!(app.get_continuity_available());
@@ -230,7 +280,11 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                 ..Default::default()
             },
         );
-        assert!(app.get_midrop_migrate() && app.get_midrop_apply_enabled());
+        assert!(app.get_midrop_apply_enabled());
+        assert_eq!(
+            app.get_midrop_action_label(),
+            i18n::tr("btn.midrop.migrate", lang)
+        );
         assert!(!app.get_midrop_trust_enabled() && !app.get_midrop_revert_enabled());
         snapshot(&app, &format!("migrate-{name}"));
         features.device = ops::DeviceSupport::RestoreOnly;
@@ -243,7 +297,10 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             },
         );
         assert!(app.get_legacy_device_restore());
-        assert!(!app.get_midrop_migrate());
+        assert_eq!(
+            app.get_midrop_action_label(),
+            i18n::tr("btn.midrop.remove", lang)
+        );
         assert!(app.get_midrop_revert_enabled() && !app.get_midrop_apply_enabled());
         assert!(!app.get_midrop_trust_enabled());
         assert!(!app.get_restart_continuity() && !app.get_logon_guard());
@@ -287,7 +344,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         snapshot(&app, &format!("certificate-{name}"));
         #[cfg(midrop_self_signed)]
         if let Some(plan) = ops::prepare_midrop_trust().unwrap() {
-            app.invoke_request_midrop_trust();
+            app.invoke_run_midrop();
             assert!(app.get_show_confirm() && app.get_confirm_trust());
             assert_eq!(app.get_confirm_desc().as_str(), plan.description(lang));
             assert!(app.get_confirm_desc().contains("SHA-256"));

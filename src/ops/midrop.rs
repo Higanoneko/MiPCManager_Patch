@@ -19,7 +19,37 @@ pub enum MiDropSupport {
     Restore,
 }
 
+/// GUI 与 TUI 的互传行只展示当前可以执行的一项操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MiDropAction {
+    Trust,
+    Add,
+    Migrate,
+    Remove,
+}
+
+impl MiDropAction {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Trust => "btn.midrop.trust",
+            Self::Add => "btn.midrop.add",
+            Self::Migrate => "btn.midrop.migrate",
+            Self::Remove => "btn.midrop.remove",
+        }
+    }
+}
+
 impl MiDropSupport {
+    pub fn action(self) -> Option<MiDropAction> {
+        match self {
+            Self::NeedsCertificate => Some(MiDropAction::Trust),
+            Self::Available => Some(MiDropAction::Add),
+            Self::Migrate => Some(MiDropAction::Migrate),
+            Self::Restore => Some(MiDropAction::Remove),
+            Self::Hidden | Self::Legacy | Self::InvalidCertificate | Self::MissingPayload => None,
+        }
+    }
+
     pub fn hint_key(self) -> &'static str {
         match self {
             Self::Legacy => "patch.midrop.legacy",
@@ -36,7 +66,7 @@ impl MiDropSupport {
 pub(super) fn availability(status: &Status) -> MiDropSupport {
     use MiDropSupport::*;
     let migrating = status.previous.is_some();
-    // 新包已注册但旧包清理失败时，仍需提供「迁移」以便安全重试。
+    // 新包已注册但旧包清理失败时，仍需提供「迁移入口」以便安全重试。
     if status.pending_cleanup || (status.installed.is_some() && (!migrating || !status.healthy)) {
         return Restore;
     }
@@ -58,12 +88,12 @@ pub(super) fn availability(status: &Status) -> MiDropSupport {
 
 fn summary(status: &Status) -> String {
     let state = match availability(status) {
-        MiDropSupport::Restore if status.pending_cleanup => "请先还原 MiPCM 开发版",
-        MiDropSupport::Restore if status.installed.is_none() => "已安装 MiPCM，可还原",
-        MiDropSupport::Restore if !status.healthy => "文件异常或版本不同，请先还原",
-        MiDropSupport::Restore => "已注册",
+        MiDropSupport::Restore if status.pending_cleanup => "请先移除 MiPCM 开发版入口",
+        MiDropSupport::Restore if status.installed.is_none() => "已添加 MiPCM 入口",
+        MiDropSupport::Restore if !status.healthy => "文件异常或版本不同，请先移除入口",
+        MiDropSupport::Restore => "已添加入口",
         MiDropSupport::Legacy => "已安装旧版，请先在卸载区单独移除",
-        MiDropSupport::Available => "未应用",
+        MiDropSupport::Available => "未添加入口",
         MiDropSupport::Migrate => "可将 MiPCM 的互传入口迁移到 MIPCPlus",
         MiDropSupport::MissingPayload => "当前构建未内嵌扩展",
         MiDropSupport::InvalidCertificate => "签名证书验证失败，请查看状态",
@@ -74,14 +104,17 @@ fn summary(status: &Status) -> String {
     format!("MiDropExt · 小米互传：{state}")
 }
 
-pub(super) fn probe() -> Result<(MiDropSupport, String)> {
+pub(super) fn probe() -> Result<(MiDropSupport, Vec<String>)> {
     let status = midrop::current_state()?;
-    Ok((availability(&status), summary(&status)))
+    Ok((availability(&status), describe(&status)))
 }
 
 pub fn midrop_status() -> Result<Vec<String>> {
-    let status = midrop::current_state()?;
-    let mut lines = vec![summary(&status)];
+    probe().map(|(_, lines)| lines)
+}
+
+fn describe(status: &Status) -> Vec<String> {
+    let mut lines = vec![summary(status)];
     if let Some(cert) = &status.certificate {
         let kind = if cert.self_signed {
             "自签名 MSIX"
@@ -103,10 +136,10 @@ pub fn midrop_status() -> Result<Vec<String>> {
     } else {
         lines.push("  未内嵌签名包，请使用 midrop/Build.ps1 构建。".into());
     }
-    if let Some(version) = status.installed {
+    if let Some(version) = &status.installed {
         lines.push(format!("  当前用户的扩展版本：{version}"));
     }
-    if let Some(version) = status.previous {
+    if let Some(version) = &status.previous {
         lines.push(format!(
             "  MiPCM 互传扩展：{version}。迁移时先注册新版，再移除旧入口。"
         ));
@@ -114,7 +147,7 @@ pub fn midrop_status() -> Result<Vec<String>> {
     if status.legacy {
         lines.push("  检测到旧版 MiDrop Ext，本功能不会卸载它。".into());
     }
-    if let Some(client) = status.client {
+    if let Some(client) = &status.client {
         lines.push(format!("  客户端：{}", client.launcher.display()));
         lines.push(if client.native_menu {
             "  发送方式：原生互传菜单命令优先".into()
@@ -122,9 +155,9 @@ pub fn midrop_status() -> Result<Vec<String>> {
             "  发送方式：兼容窗口消息".into()
         });
     } else {
-        lines.push("  未检测到客户端，仍可还原已注册的扩展。".into());
+        lines.push("  未检测到客户端，仍可移除已注册的入口。".into());
     }
-    Ok(lines)
+    lines
 }
 
 /// 确认时捕获证书指纹，后续操作不能改用任意文件或证书。
@@ -174,7 +207,7 @@ pub fn trust_midrop_certificate(plan: MiDropTrustPlan) -> Result<Vec<String>> {
                     PatchOutcome::AlreadyPatched => "本机已信任该证书，无需重复添加".into(),
                 },
                 format!("SHA-256：{}", plan.sha256),
-                "尚未释放扩展。选择「应用」或运行 midrop apply 即可注册。".into(),
+                "尚未释放扩展。选择「添加入口」或「迁移入口」，也可运行 midrop apply。".into(),
             ]
         },
     )?;

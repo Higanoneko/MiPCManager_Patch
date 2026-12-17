@@ -8,18 +8,18 @@ MIPCPlus 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提供
 | --- | --- | --- |
 | 小米的 `MiDropShellExt.dll` | 电脑管家的原生 Explorer 发送命令 | 小米安装器。6.0.2.47 的安装配置将它列在 `MiSmartShare` 下 |
 | [旧版 MiDrop Ext](https://github.com/Higanoneko/MiDropShellExtForWindows11/tree/efa8195f3978ce969ed047ddd2a809273c63f15e) | 独立的 Windows 11 分享扩展，包名为 `5f71dad9-3e77-4ada-9fad-12c2e761288f` | 系统设置或 `uninstall msix` |
-| MiPCM 3.0 测试版 | 改名前的内嵌扩展，包名为 `Higanoneko.MiPCM.MiDropExt` | 在新版中选择「迁移」或运行 `midrop apply` |
+| MiPCM 3.0 测试版 | 改名前的内嵌扩展，包名为 `Higanoneko.MiPCM.MiDropExt` | 在新版中选择「迁移入口」或运行 `midrop apply` |
 | 此目录中的 Rust 实现 | 新菜单与文件分享目标，包名为 `Higanoneko.MIPCPlus.MiDropExt` | 3.0 的 `midrop status`、`midrop trust`、`midrop apply`、`midrop revert` |
 
 独立版 MiDrop Ext 已安装时会阻止重复注册，需单独卸载。内嵌版不接管小米的 DLL 或独立版的目录、证书与包身份。它只处理小米互传。
 
-MiPCM 3.0 测试版可直接迁移。工具先注册 MIPCPlus，再确认新包版本、状态和旧包身份，最后移除 MiPCM 的入口。新包注册失败时仍能使用旧包。若新旧包同时存在，重试「迁移」即可继续清理。迁移过程不强制重启资源管理器。
+MiPCM 3.0 测试版可直接迁移。工具先注册 MIPCPlus，再确认新包版本、状态和旧包身份，最后移除 MiPCM 的入口。新包注册失败时仍能使用旧包。若新旧包同时存在，重试「迁移入口」即可继续清理。迁移过程不强制重启资源管理器。
 
 ## 互传图标
 
 小米电脑管家 6.0.2.47 的经典右键菜单为文件和文件夹返回同一个 `MiSmartShare\Assets\midrop_logo.ico`。MIPCPlus 的 Windows 11 右键菜单和 `MiDropShare.exe` 使用这份[多尺寸 ICO](../assets/MiDrop.ico)，系统分享入口使用从中原样取出的 [256 × 256 PNG](../assets/MiDrop.png)。两份资源都随扩展签名，打开菜单时不需要查找小米安装目录。MIPCPlus 主程序仍使用原图标。
 
-「保留小米原生菜单」指还原时只移除本工具添加的 Windows 11 右键菜单和系统分享入口。小米在「显示更多选项」中注册的命令仍由它自己的安装程序管理。
+「移除入口」只处理本工具添加的 Windows 11 右键菜单和系统分享入口。小米在「显示更多选项」中注册的命令仍由它自己的安装程序管理。
 
 ## 发送路径
 
@@ -33,10 +33,10 @@ MiPCM 3.0 测试版可直接迁移。工具先注册 MIPCPlus，再确认新包�
 
 3.0 只分发内嵌扩展的主工具。GUI 和 CLI 各自携带完整的签名 MSIX 和对应公钥证书，任选一个即可。工具不会从工作目录读取或导入外部证书。完整步骤见[安装说明](Install.zh-CN.txt)。
 
-1. 在「小米互传」中选择「状态」或运行 `midrop status`。先核对软件来源和签名证书的 SHA-256 指纹。从使用一次性证书的旧版升级时，需要重新核对指纹。
+1. 点击「刷新」后查看「安装状态」，在终端按 `S` 或运行 `midrop status`。先核对软件来源和签名证书的 SHA-256 指纹。从使用一次性证书的旧版升级时，需要重新核对指纹。
 2. 自签名版本选择「安装证书」并再次确认。终端界面必须完整显示确认信息后才能按 Y。命令行运行 `midrop trust`，需要交互式输入 `y`，不能用参数或管道跳过确认。此操作只安装证书。
-3. 确认信任后选择「应用」或运行 `midrop apply`。只有签名校验通过才会临时写出 MSIX，交由 Windows 为当前用户注册。无需开发者模式。若菜单未刷新，请手动重启资源管理器或重新登录。
-4. 选择「还原」或运行 `midrop revert`。旧开发版遗留文件只按安装回执清理，保留其他内容。切换不同版本时，如提示已注册其他版本，请先还原再应用。使用同一证书时无需重复信任。
+3. 确认信任后选择「添加入口」或运行 `midrop apply`。只有签名校验通过才会临时写出 MSIX，交由 Windows 为当前用户注册。无需开发者模式。若菜单未刷新，请手动重启资源管理器或重新登录。
+4. 选择「移除入口」或运行 `midrop revert`。旧开发版遗留文件只按安装回执清理，保留其他内容。切换不同版本时，如提示已注册其他版本，请先移除入口再重新添加。使用同一证书时无需重复信任。
 
 按 [Microsoft 的自签名包要求](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing)，工具只向本地计算机「受信任的人」添加该张公钥证书。信任会影响所有用户，同证书签名的其他应用也可能受信任。证书仅用于代码签名，不具有 CA 资格，不会加入根证书库。还原扩展会保留此证书。确认所有用户都不再使用后，可在 `certlm.msc` 中核对并移除它。
 

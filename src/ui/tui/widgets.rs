@@ -88,7 +88,7 @@ pub fn draw_patch_row(
     );
 
     let mut row_spans = vec![name_span];
-    if !is_selected {
+    if !is_selected || buttons.is_empty() {
         row_spans.push(Span::styled("  —  ", theme::item_hint()));
         row_spans.push(Span::styled(desc, theme::item_hint()));
     } else {

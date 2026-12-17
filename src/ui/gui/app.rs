@@ -88,12 +88,19 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_xiaoai_available(features.xiaoai);
     app.set_continuity_available(features.continuity);
     app.set_control_center_supported(features.control_center);
+    let action = features.midrop.action();
     app.set_midrop_visible(features.midrop != ops::MiDropSupport::Hidden);
-    app.set_midrop_trust_enabled(features.midrop == ops::MiDropSupport::NeedsCertificate);
-    let migrate = features.midrop == ops::MiDropSupport::Migrate;
-    app.set_midrop_migrate(migrate);
-    app.set_midrop_apply_enabled(migrate || features.midrop == ops::MiDropSupport::Available);
-    app.set_midrop_revert_enabled(features.midrop == ops::MiDropSupport::Restore);
+    app.set_midrop_action_label(
+        action
+            .map(|a| app.invoke_tr(a.label_key().into()))
+            .unwrap_or_default(),
+    );
+    app.set_midrop_trust_enabled(action == Some(ops::MiDropAction::Trust));
+    app.set_midrop_apply_enabled(matches!(
+        action,
+        Some(ops::MiDropAction::Add | ops::MiDropAction::Migrate)
+    ));
+    app.set_midrop_revert_enabled(action == Some(ops::MiDropAction::Remove));
     app.set_midrop_hint(app.invoke_tr(features.midrop.hint_key().into()));
     app.set_camera_supported(features.camera);
     app.set_status_text(status.lines.join("\n").into());
@@ -345,7 +352,6 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             }
         }
     });
-    app.on_midrop_status(bind("patch.midrop", ops::midrop_status));
     app.on_apply_midrop(bind("op.midrop.apply", ops::apply_midrop));
     app.on_revert_midrop(bind("op.midrop.revert", ops::revert_midrop));
     setup_control_menu(app, lang);

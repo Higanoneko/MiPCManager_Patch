@@ -120,6 +120,8 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 ## MiDropExt
 
+图形界面和终端共用[扩展操作映射](src/ops/midrop.rs)。全局刷新一次读取扩展状态，摘要置顶，版本、签名证书和发送客户端放在详情区。互传行只显示可执行的操作，无可用操作时保留原因提示。命令行仍可单独运行 `midrop status`。
+
 [扩展工程](midrop/README.md)为 Windows 11 x64 提供文件、文件夹右键命令和 `StorageItems` 分享目标。它和 CLI、GUI 分开构建，最后作为内嵌资源一起交付。[客户端探测](src/patches/midrop/client.rs)区分旧机型的目录、独立互联和 6.0 的 `MiSmartShare` 组件。程序按用户选择发起一次分享，不运行常驻服务。
 
 [证书信任](src/infra/certificate.rs)和[扩展部署](src/patches/midrop/deploy.rs)是独立操作。三端共用[确认计划](src/ops/midrop.rs)，展示发布者、有效期、SHA-256 和整机影响。确认后重新核对指纹与自签名，仅将内嵌的代码签名公钥证书添加到 `LocalMachine\TrustedPeople`，不替换现有证书。写入后重新打开证书库，逐字节对照 DER 并检查 Windows 证书链。用户取消时不写入任何内容。
