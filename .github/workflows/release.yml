@@ -23,9 +23,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-bundle:
+    name: Verify integrated build with a disposable test identity
+    if: ${{ !vars.MIPCM_RELEASE_RUNNER }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate bundling without publishing or installing a certificate
+        shell: pwsh
+        run: |
+          $signing = Join-Path $env:RUNNER_TEMP 'MiPCM-test-signing'
+          ./midrop/Build.ps1 -SelfSigned -InitializeSigning -SigningDirectory $signing
+          $env:MIPCM_MIDROP_PAYLOAD = (Resolve-Path 'target/midrop/MiDropExt.msix').Path
+          $env:MIPCM_MIDROP_LOCAL_CERTIFICATE = Join-Path $signing 'MiDropExt.cer'
+          cargo test --locked --workspace
+          if ($LASTEXITCODE) { throw 'Integrated build tests failed.' }
+          Write-Host '::notice::Test signer only. No release was published. Use a persistent signer for distribution.'
+
   release:
     name: Build Windows release and publish GitHub Release
-    runs-on: windows-latest
+    if: ${{ vars.MIPCM_RELEASE_RUNNER && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ vars.MIPCM_RELEASE_RUNNER || 'windows-latest' }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
@@ -76,8 +97,19 @@ jobs:
           Write-Host "Cargo.toml version: $releaseVersion"
 
       - name: Build release binaries
+        id: bundle
         shell: pwsh
-        run: ./midrop/Build.ps1
+        run: |
+          if ($env:MIPCM_MIDROP_PAYLOAD) {
+            ./midrop/Build.ps1 -SignedMsix $env:MIPCM_MIDROP_PAYLOAD -PublicCertificate $env:MIPCM_MIDROP_LOCAL_CERTIFICATE
+            $cert = $env:MIPCM_MIDROP_LOCAL_CERTIFICATE
+          } else {
+            ./midrop/Build.ps1 -SelfSigned
+            $cert = 'D:\WorkFiles\AppSignature\Windows\MiDropExt.cer'
+          }
+          if ($cert) {
+            "fingerprint=$((Get-FileHash -LiteralPath $cert -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Stage release assets
         id: artifact
@@ -112,6 +144,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          SIGNER_SHA256: ${{ steps.bundle.outputs.fingerprint }}
         run: |
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $previousTag = gh release list --repo $env:GITHUB_REPOSITORY --limit 1 --json tagName --jq '.[0].tagName' 2>$null
@@ -129,6 +162,12 @@ jobs:
           $lines.Add('')
           $lines.Add("- ``MiPCM_CLI_v$env:RELEASE_VERSION.exe``")
           $lines.Add("- ``MiPCM_GUI_v$env:RELEASE_VERSION.exe``")
+          if ($env:SIGNER_SHA256) {
+            $lines.Add('')
+            $lines.Add('### 小米互传签名证书')
+            $lines.Add('')
+            $lines.Add("首次使用前请核对 SHA-256 指纹 ``$env:SIGNER_SHA256``，确认信任后再应用。")
+          }
           $lines.Add('')
           $lines.Add('### 更新日志')
           $lines.Add('')
