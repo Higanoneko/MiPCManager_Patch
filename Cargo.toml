@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "mipcmanager_patch"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2024"
 description = "小米电脑管家、小米互联与超级小爱功能增强工具，支持 6.0 控制中心与互联地区适配"
 

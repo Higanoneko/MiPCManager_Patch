@@ -8,16 +8,21 @@ fn main() {}
 fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use mipcm_midrop::selection::Selection;
+    use mipcmanager_patch::infra::bytes::find_bytes;
     use std::{
         ffi::c_void,
         fs,
+        os::windows::ffi::OsStringExt,
         time::{Duration, Instant},
     };
     use windows::{
         Win32::{
             Foundation::FreeLibrary,
             System::{
-                Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize, IClassFactory},
+                Com::{
+                    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                    IClassFactory,
+                },
                 LibraryLoader::{
                     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
                     LoadLibraryExW,
@@ -44,6 +49,10 @@ fn main() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let dll = temp.path().join("mipcm_midrop.dll");
     fs::copy(dir.join("mipcm_midrop.dll"), &dll)?;
+    fs::write(
+        temp.path().join("MiDrop.ico"),
+        include_bytes!("../../assets/MiDrop.ico"),
+    )?;
     fs::copy(&exe, temp.path().join("MiDropShare.exe"))?;
     let paths = samples(temp.path());
     fs::create_dir(&paths[2])?;
@@ -84,6 +93,19 @@ fn main() -> anyhow::Result<()> {
             ensure!(array.GetCount()? == 3);
             ensure!(command.GetCanonicalName()? == id);
             ensure!(command.GetState(&array, false)? == 0);
+            let value = command.GetIcon(&array)?;
+            ensure!(!value.is_null());
+            let location = std::ffi::OsString::from_wide(value.as_wide());
+            CoTaskMemFree(Some(value.as_ptr().cast()));
+            ensure!(std::path::Path::new(&location) == temp.path().join("MiDrop.ico"));
+            ensure!(
+                find_bytes(
+                    &fs::read(location)?,
+                    include_bytes!("../../assets/MiDrop.png")
+                )
+                .is_some(),
+                "系统分享图标应直接取自右键菜单的互传 ICO"
+            );
             command.Invoke(&array, None)?;
         }
         ensure!(unload().0 == 0);

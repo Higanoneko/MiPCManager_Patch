@@ -6,5 +6,11 @@ fn main() {
             "cargo:rustc-cdylib-link-arg=/DEF:{}/exports.def",
             env!("CARGO_MANIFEST_DIR")
         );
+        // 系统从分享进程读取图标时，也使用与资源管理器相同的互传图标。
+        println!("cargo:rerun-if-changed=MiDropShare.rc");
+        println!("cargo:rerun-if-changed=../assets/MiDrop.ico");
+        embed_resource::compile_for("MiDropShare.rc", ["MiDropShare"], embed_resource::NONE)
+            .manifest_required()
+            .unwrap();
     }
 }

@@ -2770,9 +2770,10 @@ dependencies = [
 
 [[package]]
 name = "mipcm-midrop"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "mipcmanager_patch",
  "tempfile",
  "windows",
@@ -2781,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "mipcmanager_patch"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "anyhow",
  "clap",

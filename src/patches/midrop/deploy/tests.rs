@@ -209,6 +209,9 @@ fn sdk_manifest_binds_our_identity_and_never_reuses_the_legacy_class() {
         VERSION,
         "windows.fileExplorerContextMenus",
         "windows.shareTarget",
+        "<Logo>Logo.png</Logo>",
+        r#"Square44x44Logo="Logo.png""#,
+        r#"Square150x150Logo="Logo.png""#,
         "StorageItems",
     ] {
         assert!(manifest.contains(part), "missing {part}");

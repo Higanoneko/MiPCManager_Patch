@@ -81,6 +81,8 @@ fn configure_midrop() {
     println!("cargo:rerun-if-changed={}", path.display());
     println!("cargo:rerun-if-changed=midrop/AppxManifest.xml");
     println!("cargo:rerun-if-changed=midrop/Verify.ps1");
+    println!("cargo:rerun-if-changed=assets/MiDrop.ico");
+    println!("cargo:rerun-if-changed=assets/MiDrop.png");
 
     // 校验和编译使用同一份快照。只从签名中提取公开 DER，避免嵌入任意外部证书。
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

@@ -73,8 +73,8 @@ try {
             'NOTICE.txt' = Join-Path $PSScriptRoot 'NOTICE.txt'
             'mipcm_midrop.dll' = Join-Path $target 'release\mipcm_midrop.dll'
             'MiDropShare.exe' = Join-Path $target 'release\MiDropShare.exe'
-            'Logo.png' = Join-Path $repo 'assets\MiPCManager.png'
-            'MiDrop.ico' = Join-Path $repo 'assets\MiPCManager.ico'
+            'Logo.png' = Join-Path $repo 'assets\MiDrop.png'
+            'MiDrop.ico' = Join-Path $repo 'assets\MiDrop.ico'
         }
         foreach ($entry in (Get-ChildItem -LiteralPath $layout -Force)) {
             if (!$inputs.Contains($entry.Name) -or $entry.PSIsContainer -or

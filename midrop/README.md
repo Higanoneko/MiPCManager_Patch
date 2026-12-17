@@ -12,6 +12,12 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 
 旧版扩展已安装时会阻止重复注册。确认要迁移后再单独卸载旧版。内嵌版不接管小米的 DLL、旧版的目录、证书或包身份。它只做小米互传，不包含华为或荣耀的扩展。
 
+## 互传图标
+
+小米电脑管家 6.0.2.47 的经典右键菜单为文件和文件夹返回同一个 `MiSmartShare\Assets\midrop_logo.ico`。3.0.1 起，Windows 11 右键菜单和 `MiDropShare.exe` 使用这份[多尺寸 ICO](../assets/MiDrop.ico)，系统分享入口使用从中原样取出的 [256 × 256 PNG](../assets/MiDrop.png)。两份资源都随扩展签名，打开菜单时不需要查找小米安装目录。补丁工具本身的图标不变。
+
+「保留小米原生菜单」指还原时只移除本工具添加的 Windows 11 右键菜单和系统分享入口。小米在「显示更多选项」中注册的命令仍由它自己的安装程序管理。
+
 ## 发送路径
 
 1. [COM 服务器](src/shell.rs) 在系统代理进程中提供 [IExplorerCommand](https://learn.microsoft.com/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer)。[应用清单](AppxManifest.xml) 声明文件、目录和 [StorageItems 分享目标](https://learn.microsoft.com/windows/apps/develop/windows-integration/integrate-sharesheet-receive)。菜单构建时不枚举小米进程，不唤起客户端。

@@ -80,7 +80,14 @@ try {
     foreach ($name in $required) {
         if (!$seen.Contains($name)) { throw "Missing package entry: $name" }
     }
-    if (!$Inputs) { $Inputs = @{ 'AppxManifest.xml' = $manifest } }
+    # A pre-signed package must carry the same Explorer and Share icons as a local build.
+    if (!$Inputs) {
+        $Inputs = @{
+            'AppxManifest.xml' = $manifest
+            'MiDrop.ico' = Join-Path $PSScriptRoot '..\assets\MiDrop.ico'
+            'Logo.png' = Join-Path $PSScriptRoot '..\assets\MiDrop.png'
+        }
+    }
     foreach ($name in $Inputs.Keys) {
         $stream = $zip.GetEntry($name).Open()
         try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }

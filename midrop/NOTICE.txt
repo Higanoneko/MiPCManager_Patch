@@ -1,3 +1,7 @@
+The Xiaomi Share icon comes from Xiaomi PC Manager's MiSmartShare/Assets/midrop_logo.ico.
+The original artwork belongs to Xiaomi. The MIT license below covers the referenced
+extension project and does not grant rights to Xiaomi's artwork.
+
 MiDropExt for MiPCM Patch uses the Xiaomi Share interoperability conventions of
 MiDropShellExtForWindows11, originally developed by cnbluefire.
 https://github.com/Higanoneko/MiDropShellExtForWindows11/tree/efa8195f3978ce969ed047ddd2a809273c63f15e
