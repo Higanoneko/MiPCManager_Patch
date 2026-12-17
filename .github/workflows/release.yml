@@ -1,218 +1,120 @@
-name: Build and publish Release
+name: MIPCPlus Windows
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - build.rs
-      - src/**
-      - midrop/**
-      - resources/**
-      - assets/**
-      - .github/workflows/release.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish an existing version tag using the configured Windows release runner
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-main
-  cancel-in-progress: false
+  group: mipcplus-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  check-bundle:
-    name: Verify integrated build with a disposable test identity
-    if: ${{ !vars.MIPCM_RELEASE_RUNNER }}
-    runs-on: windows-latest
-    permissions:
-      contents: read
+  checks:
+    name: Check Rust and individual frontends
+    runs-on: windows-2025
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Validate bundling without publishing or installing a certificate
-        shell: pwsh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the pinned toolchain and formatting
         run: |
-          $signing = Join-Path $env:RUNNER_TEMP 'MiPCM-test-signing'
-          ./midrop/Build.ps1 -SelfSigned -InitializeSigning -SigningDirectory $signing
-          $env:MIPCM_MIDROP_PAYLOAD = (Resolve-Path 'target/midrop/MiDropExt.msix').Path
-          $env:MIPCM_MIDROP_LOCAL_CERTIFICATE = Join-Path $signing 'MiDropExt.cer'
-          cargo test --locked --workspace
-          if ($LASTEXITCODE) { throw 'Integrated build tests failed.' }
-          Write-Host '::notice::Test signer only. No release was published. Use a persistent signer for distribution.'
+          rustup show active-toolchain
+          cargo fmt --all --check
+      - run: cargo check --locked --no-default-features --features cli --bin MIPCPlus_CLI
+      - run: cargo check --locked --no-default-features --features gui --bin MIPCPlus_GUI
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test without a bundled extension
+        run: cargo test --locked --workspace
+      - name: Run synthetic settings cases with Node.js
+        run: |
+          node --version
+          cargo test --locked --lib synthetic_settings_keep_user_switches_hardware_checks_and_camera_permission -- --ignored
 
-  release:
-    name: Build Windows release and publish GitHub Release
-    if: ${{ vars.MIPCM_RELEASE_RUNNER && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.MIPCM_RELEASE_RUNNER || 'windows-latest' }}
-    env:
-      CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: "1"
-
+  bundle:
+    name: Build and test the integrated Windows x64 package
+    runs-on: windows-2025
+    timeout-minutes: 60
     steps:
-      - name: Check out source
-        uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build both release binaries with an ephemeral test signer
+        run: |
+          $signing = Join-Path $env:RUNNER_TEMP 'MIPCPlus-test-signer'
+          ./midrop/Build.ps1 -SelfSigned -InitializeSigning -SigningDirectory $signing
+          "MIPCM_MIDROP_PAYLOAD=$((Resolve-Path 'target/midrop/MiDropExt.msix').Path)" >> $env:GITHUB_ENV
+          "MIPCM_MIDROP_LOCAL_CERTIFICATE=$signing\MiDropExt.cer" >> $env:GITHUB_ENV
+          "MIPCPLUS_TEST_DLL=$((Resolve-Path 'target/release/mipcplus_midrop.dll').Path)" >> $env:GITHUB_ENV
+          "MIPCM_GUI_SNAPSHOTS=$env:RUNNER_TEMP\gui" >> $env:GITHUB_ENV
+      - name: Test embedded certificate, migration, Explorer and UI
+        run: cargo test --locked --workspace
+      - name: Save UI previews only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MIPCPlus-GUI
+          path: ${{ runner.temp }}/gui/*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  # No PR or regular push runs code on the signing machine.
+  publish:
+    name: Publish a tagged release with the persistent signer
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && vars.MIPCPLUS_RELEASE_RUNNER != ''
+    needs: [checks, bundle]
+    runs-on: ${{ vars.MIPCPLUS_RELEASE_RUNNER || 'windows-2025' }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Resolve release version
-        id: version
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+          persist-credentials: false
+      - name: Check tag and build with persistent signing material
         run: |
-          $cargoToml = Get-Content -Raw Cargo.toml
-          $package = [regex]::Match($cargoToml, '(?ms)^\[package\]\s*(.*?)(?=^\[|\z)')
-          if (-not $package.Success) {
-            throw 'Cargo.toml 中未找到 [package] 段落。'
-          }
-          $versionMatch = [regex]::Match($package.Groups[1].Value, '(?m)^\s*version\s*=\s*["'']([^"'']+)["'']')
-          if (-not $versionMatch.Success) {
-            throw 'Cargo.toml 的 [package] 中未找到 version。'
-          }
-
-          $releaseVersion = $versionMatch.Groups[1].Value
-          if ($releaseVersion -notmatch '^\d+\.\d+\.\d+$') {
-            throw "当前工作流要求三段式版本号，实际为：$releaseVersion"
-          }
-
-          $tag = "v$releaseVersion"
-          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) {
-            throw "Release $tag 已存在；请先在 Cargo.toml 中提升 version 后再发版。"
-          }
-          gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            throw "Tag $tag 已存在；请先在 Cargo.toml 中提升 version 后再发版。"
-          }
-          $global:LASTEXITCODE = 0
-
-          "version=$releaseVersion" >> $env:GITHUB_OUTPUT
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Cargo.toml version: $releaseVersion"
-
-      - name: Build release binaries
-        id: bundle
-        shell: pwsh
-        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Unable to read Cargo metadata.' }
+          $version = ($metadata.packages | Where-Object name -eq 'mipcplus').version
+          $tag = "v$version"
+          $commit = git rev-parse --verify "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -or $commit -ne $env:GITHUB_SHA) { throw "Tag $tag must point to the checked commit." }
+          $target = Join-Path $env:RUNNER_TEMP "MIPCPlus-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           if ($env:MIPCM_MIDROP_PAYLOAD) {
-            ./midrop/Build.ps1 -SignedMsix $env:MIPCM_MIDROP_PAYLOAD -PublicCertificate $env:MIPCM_MIDROP_LOCAL_CERTIFICATE
             $cert = $env:MIPCM_MIDROP_LOCAL_CERTIFICATE
+            ./midrop/Build.ps1 -TargetDir $target -SignedMsix $env:MIPCM_MIDROP_PAYLOAD -PublicCertificate $cert
           } else {
-            ./midrop/Build.ps1 -SelfSigned
             $cert = 'D:\WorkFiles\AppSignature\Windows\MiDropExt.cer'
+            ./midrop/Build.ps1 -TargetDir $target -SelfSigned
           }
-          if ($cert) {
-            "fingerprint=$((Get-FileHash -LiteralPath $cert -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
-          }
-
-      - name: Stage release assets
-        id: artifact
-        shell: pwsh
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          $outDir = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-
-          $assets = @(
-            @{ Source = "target\release\MiPCM_CLI.exe"; Name = "MiPCM_CLI_v$env:VERSION.exe" },
-            @{ Source = "target\release\MiPCM_GUI.exe"; Name = "MiPCM_GUI_v$env:VERSION.exe" }
-          )
-
-          foreach ($asset in $assets) {
-            $source = Join-Path $env:GITHUB_WORKSPACE $asset.Source
-            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-              throw "未找到 Release 产物：$source"
-            }
-            $dest = Join-Path $outDir $asset.Name
-            Copy-Item -LiteralPath $source -Destination $dest -Force
-            Write-Host "Release asset: $dest"
-          }
-
-          "dir=$outDir" >> $env:GITHUB_OUTPUT
-
-      - name: Generate changelog
-        id: changelog
-        shell: pwsh
+          $archives = @(Get-ChildItem "$target/releases/*/MIPCPlus_v${version}_x64.zip" -File)
+          if ($archives.Count -ne 1) { throw 'Expected one verified integrated ZIP.' }
+          "RELEASE_ZIP=$($archives[0].FullName)" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "SIGNER_SHA256=$((Get-FileHash -LiteralPath $cert).Hash)" >> $env:GITHUB_ENV
+      - name: Publish the integrated ZIP and checksum
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          SIGNER_SHA256: ${{ steps.bundle.outputs.fingerprint }}
         run: |
-          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          $previousTag = gh release list --repo $env:GITHUB_REPOSITORY --limit 1 --json tagName --jq '.[0].tagName' 2>$null
-          $previousTag = $previousTag | Select-Object -First 1
-          if ($previousTag) {
-            $previousTag = $previousTag.Trim()
-          } else {
-            $previousTag = ''
-          }
-
-          $lines = [System.Collections.Generic.List[string]]::new()
-          $lines.Add("## MiPCManager Patcher $env:RELEASE_VERSION")
-          $lines.Add('')
-          $lines.Add('### 产物')
-          $lines.Add('')
-          $lines.Add("- ``MiPCM_CLI_v$env:RELEASE_VERSION.exe``")
-          $lines.Add("- ``MiPCM_GUI_v$env:RELEASE_VERSION.exe``")
-          if ($env:SIGNER_SHA256) {
-            $lines.Add('')
-            $lines.Add('### 小米互传签名证书')
-            $lines.Add('')
-            $lines.Add("首次使用前请核对 SHA-256 指纹 ``$env:SIGNER_SHA256``，确认信任后再应用。")
-          }
-          $lines.Add('')
-          $lines.Add('### 更新日志')
-          $lines.Add('')
-
-          if ($previousTag -and $previousTag -ne $env:RELEASE_TAG) {
-            $commits = @(git log "$previousTag..HEAD" --pretty=format:'- %s (`%h`)' --no-merges)
-          } else {
-            $commits = @(git log -20 --pretty=format:'- %s (`%h`)' --no-merges)
-          }
-          if ($commits.Count -eq 0) {
-            $lines.Add('- 无可用提交记录。')
-          } else {
-            foreach ($commit in $commits) {
-              $lines.Add($commit)
-            }
-          }
-
-          Set-Content -LiteralPath $notesPath -Value $lines -Encoding utf8
-          "path=$notesPath" >> $env:GITHUB_OUTPUT
-          Get-Content -LiteralPath $notesPath
-
-      - name: Create GitHub Release and upload assets
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          ASSET_DIR: ${{ steps.artifact.outputs.dir }}
-          NOTES_PATH: ${{ steps.changelog.outputs.path }}
-        run: |
-          $assets = @(
-            (Join-Path $env:ASSET_DIR "MiPCM_CLI_v$env:RELEASE_VERSION.exe"),
-            (Join-Path $env:ASSET_DIR "MiPCM_GUI_v$env:RELEASE_VERSION.exe")
-          )
-          foreach ($asset in $assets) {
-            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
-              throw "缺少待上传产物：$asset"
-            }
-          }
-
-          gh release create $env:RELEASE_TAG @assets `
-            --repo $env:GITHUB_REPOSITORY `
-            --target $env:GITHUB_SHA `
-            --title "MiPCManager Patcher $env:RELEASE_VERSION" `
-            --notes-file $env:NOTES_PATH
-
-          $releaseUrl = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json url --jq '.url'
-          Write-Host "Published: $releaseUrl"
+          $notes = "小米互传扩展签名证书 SHA-256 为 $env:SIGNER_SHA256 。仅内嵌的 MSIX 经过签名。安装前请阅读压缩包内的 Install.zh-CN.txt。"
+          gh release create $env:RELEASE_TAG $env:RELEASE_ZIP "$env:RELEASE_ZIP.sha256" --verify-tag --title "MIPCPlus $env:RELEASE_TAG" --notes $notes --generate-notes
