@@ -231,6 +231,103 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
 }
 
 #[test]
+fn selected_features_are_independent_and_restore_exact_originals() {
+    use mipcplus::patches::hotkey;
+    let root = tempfile::tempdir().unwrap();
+    let version = root.path().join("6.0.2.47");
+    let js = version.join(hotkey::TARGET_RELATIVE_PATH);
+    fs::create_dir_all(js.parent().unwrap()).unwrap();
+    let dll = fixture(&version, "x64", None);
+    let original = fs::read(&dll).unwrap();
+    let script = include_bytes!("fixtures/Settings.js");
+    fs::write(&js, script).unwrap();
+    let edit = |keys: &[&str], apply| {
+        let selected = keys.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        ops::update_selected_features(Some(dll.clone()), true, &selected, apply)
+    };
+    let a = "IsNfcShareSupported";
+    let b = "IsNoiseReductionSupported";
+    let meeting = "MeetingAssistant";
+    let files = "RemoteFileManager";
+    for invalid in [&[][..], &[a, "Unknown"], &[files, "IsDriverScanSupported"]] {
+        assert!(edit(invalid, true).is_err());
+    }
+    assert!(!install::backup_path(&js).exists() && !install::backup_path(&dll).exists());
+    edit(&[a, a], true).unwrap();
+    let first = fs::read(&dll).unwrap();
+    assert_ne!(first, original);
+    assert_eq!(
+        control::current_state(&dll).unwrap().state,
+        PatchState::Partial
+    );
+    assert!(!install::backup_path(&js).exists());
+    // 丢失或损坏原始备份时，不能将部分修改过的文件作为新的原件。
+    let backup = install::backup_path(&dll);
+    fs::remove_file(&backup).unwrap();
+    assert_eq!(
+        control::current_state(&dll).unwrap().state,
+        PatchState::NeedsRecovery
+    );
+    assert!(edit(&[b, files], true).is_err());
+    assert!(!backup.exists());
+    let mut corrupt = original.clone();
+    let end = first
+        .iter()
+        .zip(&original)
+        .rposition(|(x, y)| x != y)
+        .unwrap()
+        + 1;
+    assert_eq!(corrupt[end], 0x2a);
+    corrupt[end] = 0;
+    fs::write(&backup, corrupt).unwrap();
+    assert!(edit(&[a], false).is_err());
+    assert_eq!(
+        control::current_state(&dll).unwrap().state,
+        PatchState::External
+    );
+    assert_eq!(fs::read(&dll).unwrap(), first);
+    fs::write(backup, &original).unwrap();
+    hotkey::apply(&js).unwrap();
+    let hotkeys = fs::read(&js).unwrap();
+    edit(&[meeting], true).unwrap();
+    let meetings = fs::read(&js).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&meetings)
+            .matches("/*MiPCM:settings:")
+            .count(),
+        3
+    );
+    edit(&[b, files], true).unwrap();
+    let both = fs::read(&dll).unwrap();
+    assert_eq!(control::current_state(&dll).unwrap().applied(), 2);
+    edit(&[b, files], true).unwrap();
+    assert_eq!(fs::read(&dll).unwrap(), both);
+    edit(&[b, files], false).unwrap();
+    assert_eq!(fs::read(&dll).unwrap(), first);
+    assert_eq!(fs::read(&js).unwrap(), meetings);
+    edit(&[a, meeting], false).unwrap();
+    assert_eq!(fs::read(&dll).unwrap(), original);
+    assert_eq!(fs::read(&js).unwrap(), hotkeys);
+    hotkey::revert(&js).unwrap();
+    assert_eq!(fs::read(&js).unwrap(), script);
+    edit(&[b], true).unwrap();
+    let mut tampered = fs::read(&dll).unwrap();
+    tampered.push(0);
+    fs::write(&dll, &tampered).unwrap();
+    assert!(edit(&[files, b], false).is_err());
+    assert!(edit(&[files, a], true).is_err());
+    assert_eq!(fs::read(&js).unwrap(), script);
+    assert_eq!(fs::read(&dll).unwrap(), tampered);
+    edit(&[files], true).unwrap();
+    assert_eq!(fs::read(&dll).unwrap(), tampered);
+    edit(&[files], false).unwrap();
+    fs::write(&dll, original).unwrap();
+    fs::remove_file(&js).unwrap();
+    assert!(edit(&[a, files], true).is_err());
+    assert_eq!(control::current_state(&dll).unwrap().applied(), 0);
+}
+
+#[test]
 fn version_root_combines_settings_and_control_without_touching_hotkeys() {
     use mipcplus::patches::hotkey;
 
@@ -411,6 +508,45 @@ fn settings_on_manager_60247_and_existing_dll_patch() {
     };
     let before = state();
     assert!(before.contains("0/7") && before.contains("0/9"), "{before}");
+    // 在临时副本上逐项验证选择互不影响，最后回到逐字节相同的原件。
+    let mut keys: Vec<_> = control::current_state(&dll)
+        .unwrap()
+        .checks
+        .into_iter()
+        .map(|c| c.method)
+        .collect();
+    keys.extend(
+        [
+            "RemoteFileManager",
+            "MeetingAssistant",
+            "AnomalyRepair",
+            "DiskSpaceReminder",
+            "Touchpad",
+            "XiaomiNetworkModule",
+            "AiBrightness",
+            "ScreenTouch",
+            "OsdNumLock",
+        ]
+        .map(String::from),
+    );
+    assert_eq!(keys.len(), 16);
+    for (i, key) in keys.iter().enumerate() {
+        ops::update_selected_features(Some(dll.clone()), true, std::slice::from_ref(key), true)
+            .unwrap();
+        let after = state();
+        let methods = (i + 1).min(7);
+        let groups = (i + 1).saturating_sub(7);
+        assert!(
+            after.contains(&format!("（{methods}/7 ")) && after.contains(&format!("（{groups}/9 ")),
+            "{key}: {after}"
+        );
+    }
+    for key in &keys {
+        ops::update_selected_features(Some(dll.clone()), true, std::slice::from_ref(key), false)
+            .unwrap();
+    }
+    assert!(fs::read(&js).unwrap() == original_js);
+    assert!(fs::read(&dll).unwrap() == original_dll);
     // 模拟由之前只支持 DLL 的版本升级。
     control::apply(&dll).unwrap();
     let dll_only = fs::read(&dll).unwrap();
@@ -509,6 +645,45 @@ mod cli {
         );
         assert_eq!(fs::read(&control).unwrap(), original);
         assert!(!install::backup_path(&control).exists());
+        for invalid in ["", "IsNfcShareSupported,", "Unavailable"] {
+            run(
+                &control,
+                "control-center",
+                "apply",
+                &["--feature", invalid],
+                false,
+            );
+            assert!(!install::backup_path(&control).exists());
+        }
+        run(
+            &control,
+            "control-center",
+            "apply",
+            &["--feature", "IsNfcShareSupported,IsNoiseReductionSupported"],
+            true,
+        );
+        assert_eq!(control::current_state(&control).unwrap().applied(), 2);
+        run(
+            &control,
+            "control-center",
+            "revert",
+            &["--feature", "IsNfcShareSupported"],
+            true,
+        );
+        assert_eq!(control::current_state(&control).unwrap().applied(), 1);
+        run(
+            &control,
+            "control-center",
+            "revert",
+            &[
+                "--feature",
+                "IsNfcShareSupported",
+                "--feature",
+                "IsNoiseReductionSupported",
+            ],
+            true,
+        );
+        assert_eq!(fs::read(&control).unwrap(), original);
         run(&control, "control-center", "apply", &[], true);
         let patched = fs::read(&control).unwrap();
         assert_ne!(patched, original);

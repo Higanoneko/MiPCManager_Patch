@@ -161,34 +161,127 @@ fn scan(pe: &PeImage) -> Result<Scan> {
     Ok(Scan { sites, skipped })
 }
 
-fn transform(bytes: &mut Vec<u8>) -> Result<Report> {
-    let mut pe = PeImage::parse_managed(std::mem::take(bytes))?;
-    let Scan { sites, skipped } = scan(&pe)?;
+/// 选项以扫描到的稳定键为准。显式空选择不能退回全选。
+#[derive(Clone, Copy)]
+pub(crate) enum Selection<'a> {
+    All,
+    Only(&'a [String]),
+}
+
+impl Selection<'_> {
+    fn includes(self, key: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(keys) => keys.iter().any(|k| k == key),
+        }
+    }
+
+    fn requested(self, settings: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(keys) => keys.iter().any(|k| settings::is_key(k) == settings),
+        }
+    }
+
+    fn validate(self, settings: bool, found: impl Fn(&str) -> bool) -> Result<()> {
+        if let Self::Only(keys) = self {
+            ensure!(!keys.is_empty(), "请先选择要操作的功能");
+            for key in keys.iter().filter(|k| settings::is_key(k) == settings) {
+                ensure!(found(key), "当前版本没有可操作的功能 {key}，请刷新状态");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_enabled(il: &mut [u8]) {
+    let tail = il.len() - 2;
+    il[..tail].fill(0);
+    il[tail..].copy_from_slice(&RETURN_TRUE);
+}
+
+// 从原件重建当前选择，核对方法名、范围和完整文件，避免把其它变动一起还原。
+fn validate_snapshot(file: &FileSnapshot, current: &Scan) -> Result<()> {
+    file.validate_backup(|bytes| {
+        let mut baseline = PeImage::parse_managed(std::mem::take(bytes))?;
+        let original = scan(&baseline)?;
+        ensure!(
+            original.sites.len() == current.sites.len(),
+            "备份中的功能列表不匹配"
+        );
+        for (before, now) in original.sites.iter().zip(&current.sites) {
+            ensure!(
+                before.name == now.name && before.code == now.code,
+                "备份中的功能位置不匹配"
+            );
+            ensure!(!before.applied, "备份中已有补丁，无法还原 {}", before.name);
+            if now.applied {
+                write_enabled(&mut baseline.data[before.code.clone()]);
+            }
+        }
+        *bytes = baseline.data;
+        Ok(())
+    })
+}
+
+fn edit_dll(path: &Path, selection: Selection<'_>, apply: bool) -> Result<(FileChange, Report)> {
+    let snapshot = FileSnapshot::read(path)?;
+    let mut file = snapshot.edit();
+    let mut pe = PeImage::parse_managed(std::mem::take(&mut file.after))?;
+    let scan = scan(&pe)?;
+    validate_snapshot(&file.before, &scan)?;
+    let Scan { sites, skipped } = scan;
+    selection.validate(false, |key| sites.iter().any(|s| s.name == key))?;
+    for pair in sites.windows(2) {
+        if pair[0].code == pair[1].code {
+            ensure!(
+                selection.includes(&pair[0].name) == selection.includes(&pair[1].name),
+                "{} 和 {} 共用方法体，请同时选择",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+    }
     ensure!(
         !sites.is_empty(),
         "未找到可用的 {TYPE_NAME} 机型判断方法。{}",
         skipped.join("、")
     );
-    let mut changed = Vec::new();
-    for site in sites.into_iter().filter(|s| !s.applied) {
-        let il = &mut pe.data[site.code];
-        // 保留原长度、方法头和元数据，返回指令必须位于最后。
-        let tail = il.len() - 2;
-        il[..tail].fill(0);
-        il[tail..].copy_from_slice(&RETURN_TRUE);
-        changed.push(site.name);
+    if !file.before.has_distinct_backup() && sites.iter().any(|s| s.applied) {
+        // 兼容旧版整包操作：无原件且全部已应用时只读取 DLL，不给它补建备份。
+        ensure!(
+            apply && matches!(selection, Selection::All) && sites.iter().all(|s| s.applied),
+            "缺少控制中心原始备份，无法安全修改已有补丁"
+        );
     }
-    *bytes = pe.data;
+    let mut changed = Vec::new();
+    for site in sites
+        .iter()
+        .filter(|s| selection.includes(&s.name) && s.applied != apply)
+    {
+        let il = &mut pe.data[site.code.clone()];
+        if apply {
+            write_enabled(il);
+        } else {
+            let original = &file.before.original()?[site.code.clone()];
+            il.copy_from_slice(original);
+        }
+        changed.push(site.name.clone());
+    }
+    file.after = pe.data;
     let outcome = if changed.is_empty() {
         PatchOutcome::AlreadyPatched
     } else {
         PatchOutcome::Patched
     };
-    Ok(Report {
-        outcome,
-        changed,
-        skipped,
-    })
+    Ok((
+        file,
+        Report {
+            outcome,
+            changed,
+            skipped,
+        },
+    ))
 }
 
 pub fn current_state(path: &Path) -> Result<Status> {
@@ -206,16 +299,17 @@ pub fn current_state(path: &Path) -> Result<Status> {
         return Ok(empty(state, Vec::new()));
     }
     let file = FileSnapshot::read(path)?;
-    let valid_backup = file.validate_backup(transform).is_ok();
     let has_original = file.has_distinct_backup();
-    let pe = match PeImage::parse_managed(file.into_bytes()) {
+    let pe = match PeImage::parse_managed(file.bytes().to_vec()) {
         Ok(pe) => pe,
         Err(e) => return Ok(empty(PatchState::Incompatible, vec![e.to_string()])),
     };
-    let Scan { sites, skipped } = match scan(&pe) {
+    let scanned = match scan(&pe) {
         Ok(scan) => scan,
         Err(e) => return Ok(empty(PatchState::Incompatible, vec![e.to_string()])),
     };
+    let valid_backup = validate_snapshot(&file, &scanned).is_ok();
+    let Scan { sites, skipped } = scanned;
     let eligible = sites.len();
     let applied = sites.iter().filter(|s| s.applied).count();
     let state = if !valid_backup {
@@ -224,10 +318,10 @@ pub fn current_state(path: &Path) -> Result<Status> {
         PatchState::Incompatible
     } else if applied == 0 {
         PatchState::Original
-    } else if applied < eligible {
-        PatchState::Partial
     } else if !has_original {
         PatchState::NeedsRecovery
+    } else if applied < eligible {
+        PatchState::Partial
     } else {
         PatchState::Applied
     };
@@ -244,16 +338,8 @@ pub fn current_state(path: &Path) -> Result<Status> {
     })
 }
 
-fn apply_dll(path: &Path) -> Result<(FileChange, Report)> {
-    let snapshot = FileSnapshot::read(path)?;
-    snapshot.validate_backup(transform)?;
-    let mut file = snapshot.edit();
-    let report = transform(&mut file.after)?;
-    Ok((file, report))
-}
-
 pub(crate) fn plan_apply(path: &Path) -> Result<FilePlan<Report>> {
-    let (file, report) = apply_dll(path)?;
+    let (file, report) = edit_dll(path, Selection::All, true)?;
     Ok(FilePlan::new([file], report))
 }
 
@@ -262,12 +348,9 @@ pub fn apply(path: &Path) -> Result<Report> {
 }
 
 fn revert_dll(path: &Path) -> Result<FileChange> {
-    let snapshot = FileSnapshot::read(path)?;
-    ensure!(
-        snapshot.check_original(transform)?.outcome == PatchOutcome::Patched,
-        "备份已经是补丁状态，无法恢复原版"
-    );
-    snapshot.restore()
+    let (file, _) = edit_dll(path, Selection::All, false)?;
+    file.before.original()?;
+    Ok(file)
 }
 
 pub(crate) fn plan_revert(path: &Path) -> Result<FilePlan<()>> {
@@ -279,8 +362,8 @@ pub fn revert(path: &Path) -> Result<()> {
 }
 
 pub(crate) enum DllUpdate {
-    Apply(Report),
-    Revert,
+    Changed(Report),
+    NotSelected,
     KeepUnmanaged,
 }
 
@@ -294,27 +377,43 @@ pub(crate) fn plan_features(
     path: &Path,
     script: Option<&Path>,
     apply: bool,
+    selection: Selection<'_>,
 ) -> Result<FilePlan<FeatureUpdate>> {
+    if let Selection::Only(keys) = selection {
+        ensure!(!keys.is_empty(), "请先选择要操作的功能");
+    }
     let mut files = Vec::new();
-    let settings = if let Some(script) = script {
-        let (file, report) = settings::prepare(script, apply).context("设置页预检失败")?;
+    let settings = if !selection.requested(true) {
+        None
+    } else if let Some(script) = script {
+        let (file, report) =
+            settings::prepare_selected(script, apply, selection).context("设置页预检失败")?;
         files.extend(file);
         Some(report)
     } else {
+        ensure!(
+            matches!(selection, Selection::All),
+            "当前版本缺少设置页文件，请刷新状态"
+        );
         None
     };
-    let dll = if apply {
-        let (file, report) = apply_dll(path)?;
+    let dll = if !selection.requested(false) {
+        DllUpdate::NotSelected
+    } else if !apply
+        && matches!(selection, Selection::All)
+        && !files.is_empty()
+        && !install::backup_path(path).try_exists()?
+    {
+        DllUpdate::KeepUnmanaged
+    } else {
+        let (file, report) = edit_dll(path, selection, apply)?;
+        if !apply && matches!(selection, Selection::All) {
+            file.before.original()?;
+        }
         if report.outcome == PatchOutcome::Patched || file.before.has_distinct_backup() {
             files.insert(0, file);
         }
-        DllUpdate::Apply(report)
-    } else if !files.is_empty() && !install::backup_path(path).try_exists()? {
-        // DLL 在本次应用前已由外部工具修改时，只还原本工具已验证的设置页变更。
-        DllUpdate::KeepUnmanaged
-    } else {
-        files.insert(0, revert_dll(path)?);
-        DllUpdate::Revert
+        DllUpdate::Changed(report)
     };
     Ok(FilePlan::new(files, FeatureUpdate { dll, settings }))
 }

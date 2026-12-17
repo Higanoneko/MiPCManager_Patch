@@ -5,7 +5,9 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
-use super::{CheckStatus, FileChange, FileSnapshot, PatchOutcome, PatchState, Report, Status};
+use super::{
+    CheckStatus, FileChange, FileSnapshot, PatchOutcome, PatchState, Report, Selection, Status,
+};
 use crate::infra::bytes::{find_bytes, offsets, read_js_ident};
 use anyhow::{Context, Result, ensure};
 use std::{ops::Range, path::Path};
@@ -145,13 +147,14 @@ impl Scan {
                 .find(|old| old.key == entry.key)
                 .context("备份中缺少当前设置页机型条件")?;
             ensure!(
-                entry
-                    .sites
-                    .iter()
-                    .zip(&original.sites)
-                    .all(|(site, before)| {
-                        file.bytes()[site.expr.clone()] == backup[before.expr.clone()]
-                    }),
+                entry.sites.len() == original.sites.len()
+                    && entry
+                        .sites
+                        .iter()
+                        .zip(&original.sites)
+                        .all(|(site, before)| {
+                            file.bytes()[site.expr.clone()] == backup[before.expr.clone()]
+                        }),
                 "{} 的机型条件与 main.js 备份不匹配",
                 entry.key
             );
@@ -211,13 +214,29 @@ pub(crate) fn current_state(path: &Path) -> Result<Status> {
     Ok(scan.status(state))
 }
 
-pub(super) fn prepare(path: &Path, apply: bool) -> Result<(Option<FileChange>, Report)> {
+pub(super) fn is_key(key: &str) -> bool {
+    rules::GROUPS.iter().any(|g| g.key == key)
+}
+
+#[cfg(test)]
+fn prepare(path: &Path, apply: bool) -> Result<(Option<FileChange>, Report)> {
+    prepare_selected(path, apply, Selection::All)
+}
+
+pub(super) fn prepare_selected(
+    path: &Path,
+    apply: bool,
+    selection: Selection<'_>,
+) -> Result<(Option<FileChange>, Report)> {
     let file = FileSnapshot::read(path)?;
     let scan = Scan::read(file.bytes())?;
+    selection.validate(true, |key| scan.entries.iter().any(|e| e.key == key))?;
     let changed: Vec<String> = scan
         .entries
         .iter()
-        .filter(|entry| entry.sites.iter().any(|site| site.applied != apply))
+        .filter(|entry| {
+            selection.includes(entry.key) && entry.sites.iter().any(|site| site.applied != apply)
+        })
         .map(|entry| entry.key.to_owned())
         .collect();
     if apply || scan.has_edits() {
@@ -236,6 +255,7 @@ pub(super) fn prepare(path: &Path, apply: bool) -> Result<(Option<FileChange>, R
     let mut edits: Vec<_> = scan
         .entries
         .iter()
+        .filter(|entry| selection.includes(entry.key))
         .flat_map(|entry| &entry.sites)
         .filter(|site| site.applied != apply)
         .collect();
@@ -258,8 +278,15 @@ pub(super) fn prepare(path: &Path, apply: bool) -> Result<(Option<FileChange>, R
             && after
                 .entries
                 .iter()
-                .flat_map(|e| &e.sites)
-                .all(|s| s.applied == apply),
+                .zip(&scan.entries)
+                .all(|(new, old)| new.key == old.key
+                    && new.sites.len() == old.sites.len()
+                    && new.sites.iter().zip(&old.sites).all(|(s, before)| s.applied
+                        == if selection.includes(new.key) {
+                            apply
+                        } else {
+                            before.applied
+                        })),
         "设置页变更未通过复核，已中止写入"
     );
     Ok((

@@ -59,81 +59,23 @@ pub fn launch_installer_and_wait(installer: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn wait_for_installer_exit(installer: &Path, parent: &Path) -> Result<ExitStatus> {
-    use std::collections::HashSet;
-    use std::thread;
-    use std::time::Duration;
-    use sysinfo::{Pid, ProcessesToUpdate, System};
-
     let mut child = Command::new(installer)
         .current_dir(parent)
         .spawn()
         .with_context(|| format!("无法启动超级小爱安装包 {}", installer.display()))?;
-    let root_pid = Pid::from_u32(child.id());
-    let mut known_installer_pids = HashSet::from([root_pid]);
-    let mut direct_status = None;
-    let mut quiet_observations = 0;
-    let mut system = System::new();
-
-    loop {
-        system.refresh_processes(ProcessesToUpdate::All, true);
-        loop {
-            let descendants: Vec<Pid> = system
-                .processes()
-                .iter()
-                .filter_map(|(pid, process)| {
-                    let parent_pid = process.parent()?;
-                    (known_installer_pids.contains(&parent_pid)
-                        && !is_installed_xiaoai_process(process.exe()))
-                    .then_some(*pid)
-                })
-                .collect();
-            let before = known_installer_pids.len();
-            known_installer_pids.extend(descendants);
-            if known_installer_pids.len() == before {
-                break;
-            }
-        }
-
-        if direct_status.is_none() {
-            direct_status = child.try_wait().context("等待超级小爱安装程序退出时出错")?;
-        }
-        let descendant_is_running = known_installer_pids
-            .iter()
-            .any(|pid| *pid != root_pid && system.process(*pid).is_some());
-        if let Some(status) = direct_status.as_ref().filter(|_| !descendant_is_running) {
-            quiet_observations += 1;
-            if quiet_observations >= 3 {
-                return Ok(*status);
-            }
-        } else {
-            quiet_observations = 0;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-}
-
-#[cfg(windows)]
-fn is_installed_xiaoai_process(executable: Option<&Path>) -> bool {
-    let Some(executable) = executable else {
-        return false;
-    };
-    let executable = normalize_path(executable);
-    let mut roots = vec![PathBuf::from(crate::install::DEFAULT_XIAOAI_ROOT)];
-    if let Ok(program_files) = std::env::var("ProgramFiles") {
-        roots.push(Path::new(&program_files).join("MI").join("XiaoaiAgent"));
-    }
-    roots.into_iter().any(|root| {
-        let root = normalize_path(&root);
-        executable == root || executable.starts_with(&format!("{root}\\"))
-    })
-}
-
-#[cfg(windows)]
-fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
+    let pid = child.id();
+    super::diagnostics::record(
+        "process.started",
+        serde_json::json!({"pid": pid, "family": super::InstallerFamily::Xiaoai}),
+    );
+    let status = super::wait::wait_for_tree(pid, super::InstallerFamily::Xiaoai, || {
+        child.try_wait().context("等待超级小爱安装程序退出时出错")
+    })?;
+    super::diagnostics::record(
+        "process.completed",
+        serde_json::json!({"pid": pid, "exit_code": status.code()}),
+    );
+    Ok(status)
 }
 
 #[cfg(not(windows))]

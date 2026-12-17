@@ -6,7 +6,7 @@ use std::path::Path;
 /// 代理 DLL 文件名。
 pub const PROXY_DLL_NAME: &str = "msimg32.dll";
 
-/// 内嵌的代理 DLL 字节（编译期打入二进制）。
+/// 内嵌的代理 DLL 字节（编译期打入二进制）；调整绕过行为时直接替换 `dlls/msimg32.dll`。
 const EMBEDDED_MSIMG32: &[u8] = include_bytes!("dlls/msimg32.dll");
 
 /// 伪装机型写入的注册表位置。
@@ -76,10 +76,14 @@ pub fn deploy_proxy(target_dir: &Path) -> Result<std::path::PathBuf> {
 
     // 若目标已存在且并非我们的 DLL，则先备份（避免覆盖系统/他人文件）。
     if target.try_exists()? {
-        if std::fs::read(&target)? == EMBEDDED_MSIMG32 {
+        let current = std::fs::read(&target)?;
+        if current == EMBEDDED_MSIMG32 {
             return Ok(target);
         }
-        install::ensure_backup(&target)?;
+        let backup = install::ensure_backup(&target)?;
+        if std::fs::read(&backup)? != current {
+            bail!("现有文件与原始备份不一致，已停止覆盖 {}", target.display());
+        }
     }
     install::write_file_atomic(&target, EMBEDDED_MSIMG32)?;
     Ok(target)
@@ -142,6 +146,18 @@ fn read_registry() -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn stale_backup_never_replaces_an_unrelated_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PROXY_DLL_NAME);
+        let backup = install::backup_path(&file);
+        fs::write(&file, b"current").unwrap();
+        fs::write(&backup, b"previous").unwrap();
+        assert!(deploy_proxy(dir.path()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"current");
+        assert_eq!(fs::read(&backup).unwrap(), b"previous");
+    }
 
     #[test]
     fn revert_refuses_external_file_and_preserves_model() {

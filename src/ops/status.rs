@@ -2,7 +2,7 @@
 
 use super::hotkey_file_for_version;
 use crate::{
-    install::{self, xiaoai_installer},
+    install::{self, diagnostics, xiaoai_installer},
     patches::{ai, audio, camera, device, hotkey, locale},
 };
 use std::path::Path;
@@ -69,6 +69,7 @@ impl Features {
 /// 一次探测同时生成可用操作和状态文本，避免在前端刷新途中选中不同版本。
 #[derive(Default)]
 pub struct InstallationStatus {
+    pub controls: Vec<super::ControlFeature>,
     pub features: Features,
     pub installers: Vec<install::InstallerCandidate>,
     pub lines: Vec<String>,
@@ -79,8 +80,35 @@ pub fn status_lines() -> Vec<String> {
 }
 
 pub fn installation_status() -> InstallationStatus {
+    let start = std::time::Instant::now();
+    let status = detect_installation();
+    let features = status.features;
+    diagnostics::record(
+        "detection.completed",
+        serde_json::json!({
+            "elapsed_ms": start.elapsed().as_millis() as u64,
+            "features": {
+                "manager": features.manager, "continuity": features.continuity,
+                "xiaoai": features.xiaoai, "camera": features.camera,
+                "control_center": features.control_center,
+                "device": format!("{:?}", features.device),
+                "midrop": format!("{:?}", features.midrop),
+            },
+            "controls": status.controls,
+            "installers": status.installers.iter().map(|entry| serde_json::json!({
+                "family": entry.family, "path": entry.path.to_string_lossy(),
+            })).collect::<Vec<_>>(),
+        }),
+    );
+    status
+}
+
+fn detect_installation() -> InstallationStatus {
     let mut status = InstallationStatus::default();
-    match super::patcher_dir().and_then(|dir| install::discover_installers(&dir)) {
+    match super::patcher_dir()
+        .and_then(|dir| install::discover_installers(&dir))
+        .inspect_err(|e| diagnostics::detection_error("installers", e))
+    {
         Ok(candidates) => status.installers = candidates,
         Err(error) => status
             .lines
@@ -90,7 +118,15 @@ pub fn installation_status() -> InstallationStatus {
     let manager_root = install::find_install_root();
     let continuity_root = install::find_pc_continuity_root();
     let xiaoai_root = install::find_xiaoai_root();
-    match super::midrop::probe() {
+    diagnostics::record(
+        "detection.roots",
+        serde_json::json!({
+            "manager": manager_root.as_deref().map(Path::to_string_lossy),
+            "continuity": continuity_root.as_deref().map(Path::to_string_lossy),
+            "xiaoai": xiaoai_root.as_deref().map(Path::to_string_lossy),
+        }),
+    );
+    match super::midrop::probe().inspect_err(|e| diagnostics::detection_error("midrop", e)) {
         Ok((support, line)) if support != super::MiDropSupport::Hidden => {
             status.features.midrop = support;
             out.push(line);
@@ -106,7 +142,7 @@ pub fn installation_status() -> InstallationStatus {
         super::continuity_root(None, manager_root.as_deref(), continuity_root.as_deref());
     let has_product = manager_root.is_some() || continuity_root.is_some();
     if let Some(root) = manager_root {
-        push_full_installation_status(&root, out, &mut status.features);
+        push_full_installation_status(&root, out, &mut status.features, &mut status.controls);
     }
     if let Some(root) = continuity_root {
         if !out.is_empty() {
@@ -114,7 +150,9 @@ pub fn installation_status() -> InstallationStatus {
         }
         out.push("-- 小米互联 / 互联互通（HyperConnect / PcContinuity）--".to_string());
         out.push(format!("安装根目录：{}", root.display()));
-        match install::latest_version_dir(&root) {
+        match install::latest_version_dir(&root)
+            .inspect_err(|e| diagnostics::detection_error("continuity.version", e))
+        {
             Ok(version) => {
                 out.push(format!("最新版本目录：{}", version.display()));
                 let component = install::component_dir(&version);
@@ -126,7 +164,10 @@ pub fn installation_status() -> InstallationStatus {
     }
     if has_product {
         out.push(String::new());
-        match network_root.and_then(|root| crate::patches::continuity::current_state(&root)) {
+        match network_root
+            .and_then(|root| crate::patches::continuity::current_state(&root))
+            .inspect_err(|e| diagnostics::detection_error("continuity.state", e))
+        {
             Ok(network) => {
                 status.features.continuity = network.available;
                 out.extend(network.lines);
@@ -140,7 +181,9 @@ pub fn installation_status() -> InstallationStatus {
         }
         out.push("-- 超级小爱 --".to_string());
         out.push(format!("安装根目录：{}", root.display()));
-        match xiaoai_installer::latest_version_dir(&root) {
+        match xiaoai_installer::latest_version_dir(&root)
+            .inspect_err(|e| diagnostics::detection_error("xiaoai.version", e))
+        {
             Ok(version) => {
                 status.features.xiaoai = true;
                 out.push(format!("最新版本目录：{}", version.display()));
@@ -160,10 +203,16 @@ pub fn installation_status() -> InstallationStatus {
     status
 }
 
-fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &mut Features) {
+fn push_full_installation_status(
+    root: &Path,
+    out: &mut Vec<String>,
+    features: &mut Features,
+    controls: &mut Vec<super::ControlFeature>,
+) {
     let version = match install::manager_version_dir(root) {
         Ok(path) => path,
         Err(error) => {
+            diagnostics::detection_error("manager.version", &error);
             out.push(format!("小米电脑管家版本不可用：{error}"));
             out.push(format!("安装根目录：{}", root.display()));
             return;
@@ -175,13 +224,26 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &
     };
     let series = install::ManagerSeries::from_dir(&version);
     let component = install::component_dir(&version);
+    let hotkey_path = hotkey_file_for_version(&version);
+    diagnostics::record(
+        "detection.manager",
+        serde_json::json!({
+            "version_dir": version.to_string_lossy(), "series": format!("{series:?}"),
+            "component_dir": component.to_string_lossy(),
+            "component_exists": component.is_dir(),
+            "settings_file": hotkey_path.as_deref().map(Path::to_string_lossy),
+        }),
+    );
     let number = version.file_name().unwrap_or_default().to_string_lossy();
     out.push(format!("XiaomiPCManager {number}"));
     push_locale_status(&component.join(locale::TARGET_DLL), out);
     if series == install::ManagerSeries::V6_0 {
         let path = version.join(crate::patches::control_center::TARGET_DLL);
         match super::describe_control_center(&path, false) {
-            Ok(lines) => out.extend(lines),
+            Ok((lines, choices)) => {
+                out.extend(lines);
+                *controls = choices;
+            }
             Err(e) => out.push(format!("  控制中心读取失败：{e:#}")),
         }
     }
@@ -191,7 +253,7 @@ fn push_full_installation_status(root: &Path, out: &mut Vec<String>, features: &
             .unwrap_or_else(|e| format!("读取失败：{e}"));
         out.push(format!("  摄像头弹窗补丁：{state}"));
     }
-    let hotkey_state = if let Some(hotkey_path) = hotkey_file_for_version(&version) {
+    let hotkey_state = if let Some(hotkey_path) = hotkey_path {
         hotkey::current_state(&hotkey_path)
             .map(|state| state.label().to_string())
             .unwrap_or_else(|error| format!("读取失败：{error}"))
@@ -253,7 +315,7 @@ mod tests {
         fs::write(version.join("XiaomiPCManager.dll"), b"unknown format").unwrap();
         let mut out = Vec::new();
         let mut features = Features::default();
-        push_full_installation_status(&root, &mut out, &mut features);
+        push_full_installation_status(&root, &mut out, &mut features, &mut Vec::new());
         assert!(out[0].contains("6.0.2.47"));
         assert!(out[1].contains("地区"));
         let control = out.iter().take(4).find(|l| l.contains("控制中心")).unwrap();

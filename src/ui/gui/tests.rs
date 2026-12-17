@@ -79,6 +79,32 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             &app,
             ops::InstallationStatus {
                 features,
+                controls: [
+                    "IsPortraitCenterSupported",
+                    "IsNoiseReductionSupported",
+                    "IsSmartTrackSupported",
+                    "IsControlCenterSmartTrackSupported",
+                    "IsSubtitleTranscriptionSupported",
+                    "IsNfcShareSupported",
+                    "IsTouchpadInstallationGuideSupported",
+                    "RemoteFileManager",
+                    "MeetingAssistant",
+                    "AnomalyRepair",
+                    "DiskSpaceReminder",
+                    "Touchpad",
+                    "XiaomiNetworkModule",
+                    "AiBrightness",
+                    "ScreenTouch",
+                    "OsdNumLock",
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, key)| ops::ControlFeature {
+                    key: key.into(),
+                    settings: i >= 7,
+                    applied: matches!(i, 2 | 7 | 14),
+                })
+                .collect(),
                 installers: vec![
                     ops::InstallerCandidate {
                         family: ops::InstallerFamily::Manager,
@@ -141,6 +167,44 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(!app.get_camera_supported());
         assert_eq!(app.get_region(), "CN");
         snapshot(&app, &format!("v6-{name}"));
+        app.set_show_controls(true);
+        app.invoke_submit_controls(true);
+        assert!(!app.get_busy() && app.get_show_controls());
+        app.invoke_select_control(2, true);
+        app.invoke_select_control(8, true);
+        app.invoke_select_control(8, true);
+        assert_eq!(app.get_selected_count(), 2);
+        snapshot(&app, &format!("controls-{name}"));
+        #[cfg(debug_assertions)]
+        let checkbox = {
+            let item = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                &app,
+                i18n::tr("RemoteFileManager", lang),
+            )
+            .find(|item| item.accessible_checked() == Some(false))
+            .expect("缺少文件服务复选框");
+            item.invoke_accessible_default_action();
+            assert_eq!(app.get_selected_count(), 3);
+            assert_eq!(item.accessible_checked(), Some(true));
+            item
+        };
+        app.invoke_select_controls(true);
+        assert_eq!(app.get_selected_count(), 16);
+        app.invoke_select_controls(false);
+        #[cfg(debug_assertions)]
+        assert_eq!(checkbox.accessible_checked(), Some(false));
+        assert_eq!(app.get_selected_count(), 0);
+        assert!(app.get_controls().row_data(2).unwrap().applied);
+        app.invoke_select_control(0, true);
+        let escape = slint::platform::Key::Escape;
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: escape.into(),
+        });
+        app.window().dispatch_event(WindowEvent::KeyReleased {
+            text: escape.into(),
+        });
+        assert!(!app.get_show_controls());
+        assert_eq!(app.get_selected_count(), 0);
         assert!(app.get_path_input().is_empty());
         app.invoke_pick_package(false, 1);
         app.invoke_pick_package(true, 2);
@@ -318,13 +382,56 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     assert!(!app.get_busy());
     assert!(app.get_log_text().is_empty());
 
+    // 引导程序已启动，但安装窗口尚未退出。状态页只在任务结束后刷新。
+    let (finish, wait) = std::sync::mpsc::channel();
+    app.set_status_text("旧状态".into());
+    run_task(
+        &app,
+        Task::Install("安装小米电脑管家"),
+        || ops::InstallationStatus {
+            lines: vec!["安装器退出后刷新".into()],
+            ..Default::default()
+        },
+        move || {
+            wait.recv()?;
+            anyhow::bail!("模拟取消安装")
+        },
+    );
+    assert!(app.get_busy() && app.get_installing());
+    assert_eq!(app.get_status_text(), "旧状态");
+    snapshot(&app, "install-wait");
+    let export_dir = tempfile::tempdir().unwrap();
+    let path = export_dir.path().join(ops::debug_log_filename());
+    save_debug_log(&app, &path, i18n::Lang::Zh);
+    let raw = std::fs::read(&path).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(report["app_version"], env!("CARGO_PKG_VERSION"));
+    assert!(app.get_debug_export_status().contains("已保存"));
+    assert!(app.get_busy() && app.get_installing());
+    assert_eq!(app.get_status_text(), "旧状态");
+    snapshot(&app, "install-exported");
+    save_debug_log(&app, &path, i18n::Lang::Zh);
+    assert!(app.get_debug_export_status().contains("导出日志失败"));
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+    app.invoke_clear_log();
+    assert!(!app.get_log_text().is_empty());
+    finish.send(()).unwrap();
+    wait_for_completion(&app);
+    assert!(!app.get_busy() && !app.get_installing());
+    assert_eq!(app.get_status_text(), "安装器退出后刷新");
+    assert!(app.get_last_error().contains("模拟取消安装"));
+    save_debug_log(&app, &export_dir.path().join("after.json"), i18n::Lang::Zh);
+    assert!(app.get_last_error().contains("模拟取消安装"));
+    app.invoke_clear_log();
+    assert!(app.get_log_text().is_empty() && app.get_debug_export_status().is_empty());
+
     let calls = Arc::new(AtomicUsize::new(0));
     let ui_thread = std::thread::current().id();
     for _ in 0..2 {
         let calls = Arc::clone(&calls);
         run_task(
             &app,
-            Some("模拟操作"),
+            Task::Operation("模拟操作"),
             ops::InstallationStatus::default,
             move || {
                 assert_ne!(ui_thread, std::thread::current().id());
@@ -342,7 +449,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     assert!(app.get_last_error().contains("模拟写入失败"));
     run_task(
         &app,
-        Some("模拟重试"),
+        Task::Operation("模拟重试"),
         ops::InstallationStatus::default,
         || Ok(vec!["操作完成".into()]),
     );

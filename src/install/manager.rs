@@ -68,6 +68,14 @@ pub(super) fn registered_version() -> Option<PathBuf> {
 
 pub fn manager_version_dir(root: &Path) -> Result<PathBuf> {
     if let Some(version) = registered_version().filter(|v| v.parent() == Some(root)) {
+        super::diagnostics::record(
+            "detection.versions",
+            serde_json::json!({
+                "root": root.to_string_lossy(),
+                "source": "uninstall_entry",
+                "selected": version.to_string_lossy(),
+            }),
+        );
         return Ok(version);
     }
     latest_version_dir(root)

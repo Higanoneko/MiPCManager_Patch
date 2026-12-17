@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use mipcplus::{devicelist, elevate, i18n, ops};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -62,11 +62,25 @@ fn build_window(lang: i18n::Lang) -> AppWindow {
 }
 
 fn refresh(app: &AppWindow) {
-    run_task(app, None, ops::installation_status, || Ok(Vec::new()));
+    run_task(app, Task::Refresh, ops::installation_status, || {
+        Ok(Vec::new())
+    });
 }
 
 fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     show_installers(app, status.installers);
+    let choices = status
+        .controls
+        .into_iter()
+        .map(|feature| ControlChoice {
+            key: feature.key.into(),
+            settings: feature.settings,
+            applied: feature.applied,
+            selected: false,
+        })
+        .collect::<Vec<_>>();
+    app.set_controls(Rc::new(VecModel::from(choices)).into());
+    app.set_selected_count(0);
     let features = status.features;
     app.set_full_features(features.manager);
     app.set_legacy_device_supported(features.device == ops::DeviceSupport::Legacy);
@@ -154,24 +168,49 @@ fn append_log(app: &AppWindow, label: &str, result: Result<Vec<String>>) {
     app.set_log_viewport_y(-100000.0);
 }
 
+enum Task<'a> {
+    Refresh,
+    Install(&'a str),
+    Operation(&'a str),
+}
+
+fn run_install(
+    app: &AppWindow,
+    label: &str,
+    action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+) {
+    run_task(app, Task::Install(label), ops::installation_status, action);
+}
+
 fn run_patch(
     app: &AppWindow,
     label: &str,
     action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
 ) {
-    run_task(app, Some(label), ops::installation_status, action);
+    run_task(
+        app,
+        Task::Operation(label),
+        ops::installation_status,
+        action,
+    );
 }
 
 /// 所有耗时操作共用一个忙碌状态。文件事务和服务恢复完成前不接收第二个操作。
 fn run_task(
     app: &AppWindow,
-    label: Option<&str>,
+    task: Task<'_>,
     load_status: fn() -> ops::InstallationStatus,
     action: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
 ) {
-    if app.get_busy() || app.get_show_confirm() {
+    if app.get_busy() || app.get_show_confirm() || app.get_show_controls() {
         return;
     }
+    let label = match task {
+        Task::Refresh => None,
+        Task::Install(label) | Task::Operation(label) => Some(label),
+    };
+    app.set_installing(matches!(task, Task::Install(_)));
+    app.set_debug_export_status("".into());
     app.set_busy(true);
     app.set_operation_label(label.unwrap_or_default().into());
     let weak = app.as_weak();
@@ -187,13 +226,83 @@ fn run_task(
                 if let Some(title) = title {
                     append_log(&app, &title, result);
                 }
+                app.set_installing(false);
                 app.set_busy(false);
             });
         });
     if let Err(error) = worker {
+        app.set_installing(false);
         app.set_busy(false);
         append_log(app, label.unwrap_or_default(), Err(error.into()));
     }
+}
+
+fn save_debug_log(app: &AppWindow, path: &std::path::Path, lang: i18n::Lang) {
+    // 导出也可在安装等待时执行，不重置安装任务、错误提示或状态页。
+    let message = match ops::export_debug_log(path, lang) {
+        Ok(lines) => lines.join("\n"),
+        Err(error) => format!("{} · {error:#}", i18n::tr("debug.failed", lang)),
+    };
+    app.set_log_text(format!("{}{message}\n", app.get_log_text()).into());
+    app.set_log_viewport_y(-100000.0);
+    app.set_debug_export_status(message.into());
+}
+
+fn setup_control_menu(app: &AppWindow, lang: i18n::Lang) {
+    let weak = app.as_weak();
+    app.on_select_control(move |index, selected| {
+        let Some(app) = weak.upgrade() else { return };
+        let model = app.get_controls();
+        let Some(mut choice) = model.row_data(index as usize) else {
+            return;
+        };
+        if choice.selected != selected {
+            choice.selected = selected;
+            model.set_row_data(index as usize, choice);
+        }
+        app.set_selected_count(model.iter().filter(|item| item.selected).count() as i32);
+    });
+    let weak = app.as_weak();
+    app.on_select_controls(move |selected| {
+        let Some(app) = weak.upgrade() else { return };
+        let model = app.get_controls();
+        for (index, mut choice) in model.iter().enumerate() {
+            if choice.selected != selected {
+                choice.selected = selected;
+                model.set_row_data(index, choice);
+            }
+        }
+        app.set_selected_count(if selected {
+            model.row_count() as i32
+        } else {
+            0
+        });
+    });
+    let weak = app.as_weak();
+    app.on_submit_controls(move |apply| {
+        let Some(app) = weak.upgrade() else { return };
+        if !app.get_show_controls() || app.get_busy() || app.get_show_confirm() {
+            return;
+        }
+        let keys: Vec<_> = app
+            .get_controls()
+            .iter()
+            .filter(|c| c.selected)
+            .map(|c| c.key.to_string())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        app.set_show_controls(false);
+        let key = if apply {
+            "op.control.apply"
+        } else {
+            "op.control.revert"
+        };
+        run_patch(&app, i18n::tr(key, lang), move || {
+            ops::update_selected_features(None, false, &keys, apply)
+        });
+    });
 }
 
 #[cfg(windows)]
@@ -239,12 +348,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
     app.on_midrop_status(bind("patch.midrop", ops::midrop_status));
     app.on_apply_midrop(bind("op.midrop.apply", ops::apply_midrop));
     app.on_revert_midrop(bind("op.midrop.revert", ops::revert_midrop));
-    app.on_apply_control_center(bind("op.control.apply", || {
-        ops::apply_control_center(None, false)
-    }));
-    app.on_revert_control_center(bind("op.control.revert", || {
-        ops::revert_control_center(None, false)
-    }));
+    setup_control_menu(app, lang);
     app.on_apply_camera(bind("gui.op.camera.apply", || {
         ops::apply_camera(None, false)
     }));
@@ -316,8 +420,28 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         let app_weak = app_weak.clone();
         move || {
             let app = app_weak.unwrap();
+            if app.get_busy() {
+                return;
+            }
+            ops::clear_debug_log();
+            app.set_debug_export_status("".into());
             app.set_log_text("".into());
             app.set_last_error("".into());
+        }
+    });
+
+    app.on_export_debug_log({
+        let weak = app_weak.clone();
+        move || {
+            let Some(app) = weak.upgrade() else { return };
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title(i18n::tr("debug.dialog", lang))
+                .set_file_name(ops::debug_log_filename())
+                .add_filter("JSON", &["json"])
+                .save_file()
+            {
+                save_debug_log(&app, &path, lang);
+            }
         }
     });
 
@@ -411,7 +535,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 return;
             }
             let app = app_weak.unwrap();
-            run_patch(
+            run_install(
                 &app,
                 i18n::tr("install.download.and.install", lang),
                 move || ops::download_and_install_manager(&url),
@@ -441,7 +565,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             let p = PathBuf::from(path.to_string());
             let path_str = p.display().to_string();
             let label = i18n::tr("gui.op.install", lang).replace("{path}", &path_str);
-            run_patch(&app, &label, move || ops::install_from_path(&p));
+            run_install(&app, &label, move || ops::install_from_path(&p));
         }
     });
 
@@ -453,7 +577,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
                 return;
             }
             let app = app_weak.unwrap();
-            run_patch(&app, i18n::tr("install.xiaoai.title", lang), move || {
+            run_install(&app, i18n::tr("install.xiaoai.title", lang), move || {
                 ops::download_and_install_xiaoai(&url)
             });
         }
@@ -481,7 +605,7 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             let app = app_weak.unwrap();
             let label = i18n::tr("gui.op.xiaoai.install", lang)
                 .replace("{path}", &path.display().to_string());
-            run_patch(&app, &label, move || ops::install_xiaoai_from_path(&path));
+            run_install(&app, &label, move || ops::install_xiaoai_from_path(&path));
         }
     });
 }

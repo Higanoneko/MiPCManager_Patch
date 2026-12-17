@@ -7,7 +7,7 @@ use crate::{
     install,
     patches::{
         PatchOutcome,
-        control_center::{self, DllUpdate, Report, Status},
+        control_center::{self, DllUpdate, Report, Selection, Status},
     },
 };
 use anyhow::{Result, ensure};
@@ -53,25 +53,7 @@ fn settings_path(path: &Path) -> Option<PathBuf> {
 
 /// 名称仅用于展示。是否可修改由补丁层检查文件结构和实际调用条件。
 fn check_name(method: &str) -> &str {
-    match method {
-        "IsPortraitCenterSupported" => "人像居中",
-        "IsNoiseReductionSupported" => "AI 降噪",
-        "IsSmartTrackSupported" => "智能跟踪拾音",
-        "IsControlCenterSmartTrackSupported" => "控制中心智能跟踪入口",
-        "IsSubtitleTranscriptionSupported" => "字幕转录",
-        "IsNfcShareSupported" => "NFC 分享",
-        "IsTouchpadInstallationGuideSupported" => "触控板安装引导",
-        "RemoteFileManager" => "文件服务",
-        "MeetingAssistant" => "会议助手（智能跟踪降噪、会议宽带保护）",
-        "AnomalyRepair" => "异常修复（应用异常监控和修复、异常重启环境恢复）",
-        "DiskSpaceReminder" => "磁盘空间不足提醒",
-        "Touchpad" => "触控板设置和轻触点击",
-        "XiaomiNetworkModule" => "小米网络模组（需检测到模组）",
-        "AiBrightness" => "AI 屏幕亮度（保留硬件探测）",
-        "ScreenTouch" => "屏幕触控（需触摸输入）",
-        "OsdNumLock" => "OSD 数字锁定键通知（NumLock）",
-        _ => method,
-    }
+    crate::i18n::tr(method, crate::i18n::Lang::Zh)
 }
 
 fn skipped_line(reason: &str) -> String {
@@ -115,46 +97,91 @@ fn describe_checks(label: &str, unit: &str, status: Status, show_methods: bool) 
     lines
 }
 
-pub(super) fn describe_control_center(path: &Path, show_methods: bool) -> Result<Vec<String>> {
-    let mut lines = describe_checks(
-        "控制中心功能解锁",
-        "项",
-        control_center::current_state(path)?,
-        show_methods,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ControlFeature {
+    pub key: String,
+    pub applied: bool,
+    pub settings: bool,
+}
+
+impl ControlFeature {
+    pub fn label(&self, lang: crate::i18n::Lang) -> &str {
+        crate::i18n::tr(&self.key, lang)
+    }
+}
+
+fn collect_features(features: &mut Vec<ControlFeature>, status: &Status, settings: bool) {
+    use crate::patches::PatchState;
+    install::diagnostics::record(
+        "detection.controls",
+        serde_json::json!({
+            "source": if settings { "settings" } else { "control_center" },
+            "state": format!("{:?}", status.state),
+            "applied": status.applied(),
+            "total": status.checks.len(),
+            "skipped": status.skipped,
+        }),
     );
+    if matches!(
+        status.state,
+        PatchState::Original | PatchState::Partial | PatchState::Applied
+    ) {
+        features.extend(status.checks.iter().map(|c| ControlFeature {
+            key: c.method.clone(),
+            applied: c.applied,
+            settings,
+        }));
+    }
+}
+
+pub(super) fn describe_control_center(
+    path: &Path,
+    show_methods: bool,
+) -> Result<(Vec<String>, Vec<ControlFeature>)> {
+    let mut features = Vec::new();
+    let dll = control_center::current_state(path)
+        .inspect_err(|e| install::diagnostics::detection_error("manager.controls", e))?;
+    collect_features(&mut features, &dll, false);
+    let mut lines = describe_checks("控制中心功能解锁", "项", dll, show_methods);
     if let Some(script) = settings_path(path) {
         if show_methods {
             lines.push(format!("设置页：{}", script.display()));
         }
-        match control_center::settings::current_state(&script) {
-            Ok(status) => lines.extend(describe_checks(
-                "设置页功能入口",
-                "组",
-                status,
-                show_methods,
-            )),
+        match control_center::settings::current_state(&script)
+            .inspect_err(|e| install::diagnostics::detection_error("manager.settings", e))
+        {
+            Ok(status) => {
+                collect_features(&mut features, &status, true);
+                lines.extend(describe_checks(
+                    "设置页功能入口",
+                    "组",
+                    status,
+                    show_methods,
+                ));
+            }
             Err(e) => lines.push(format!("  设置页读取失败：{e:#}")),
         }
     } else {
         lines.push("  未找到对应版本的 main.js，仅处理控制中心。".into());
     }
-    Ok(lines)
+    Ok((lines, features))
 }
 
 pub fn control_center_status(dll: Option<PathBuf>) -> Result<Vec<String>> {
     let path = target(dll)?;
     let mut lines = vec![format!("目标：{}", path.display())];
-    lines.extend(describe_control_center(&path, true)?);
+    let (details, _) = describe_control_center(&path, true)?;
+    lines.extend(details);
     lines.push("驱动和性能调节随设备显示。设置页计数只表示入口条件，实际开关由用户控制。".into());
     Ok(lines)
 }
 
 pub fn apply_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    update_features(target(dll)?, no_kill, true)
+    update_features(target(dll)?, no_kill, true, Selection::All)
 }
 
 pub fn revert_control_center(dll: Option<PathBuf>, no_kill: bool) -> Result<Vec<String>> {
-    update_features(target(dll)?, no_kill, false)
+    update_features(target(dll)?, no_kill, false, Selection::All)
 }
 
 fn report_lines(label: &str, unit: &str, path: &Path, report: &Report, apply: bool) -> Vec<String> {
@@ -175,27 +202,43 @@ fn report_lines(label: &str, unit: &str, path: &Path, report: &Report, apply: bo
     lines
 }
 
-fn update_features(path: PathBuf, no_kill: bool, apply: bool) -> Result<Vec<String>> {
+/// 空选择或过期键在进程处理和写文件之前拒绝。
+pub fn update_selected_features(
+    dll: Option<PathBuf>,
+    no_kill: bool,
+    keys: &[String],
+    apply: bool,
+) -> Result<Vec<String>> {
+    ensure!(!keys.is_empty(), "请先选择要操作的功能");
+    update_features(target(dll)?, no_kill, apply, Selection::Only(keys))
+}
+
+fn update_features(
+    path: PathBuf,
+    no_kill: bool,
+    apply: bool,
+    selection: Selection<'_>,
+) -> Result<Vec<String>> {
     let script = settings_path(&path);
-    let plan = control_center::plan_features(&path, script.as_deref(), apply)?;
+    let plan = control_center::plan_features(&path, script.as_deref(), apply, selection)?;
     let changed = plan.changed();
     PatchOp::new(PROC_CONTROL_CENTER, no_kill).execute(plan, |update| {
         let mut lines = match &update.dll {
-            DllUpdate::Apply(report) => {
-                let mut lines = report_lines("控制中心功能解锁", "项", &path, report, true);
-                if !install::backup_path(&path).is_file() {
+            DllUpdate::Changed(report) => {
+                let mut lines = report_lines("控制中心功能解锁", "项", &path, report, apply);
+                if apply && !install::backup_path(&path).is_file() {
                     lines.push("未找到控制中心原始备份，请用原工具还原或修复安装。".into());
                 }
                 lines
             }
-            DllUpdate::Revert => vec![format!("✓ 已还原控制中心功能解锁：{}", path.display())],
+            DllUpdate::NotSelected => Vec::new(),
             DllUpdate::KeepUnmanaged => {
                 vec!["控制中心原始备份缺失，保留 DLL，仅还原设置页。".into()]
             }
         };
         if let (Some(script), Some(report)) = (&script, &update.settings) {
             lines.extend(report_lines("设置页功能入口", "组", script, report, apply));
-        } else {
+        } else if script.is_none() {
             lines.push("未找到对应版本的 main.js，仅处理控制中心。".into());
         }
         if apply {

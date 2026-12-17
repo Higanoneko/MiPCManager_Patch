@@ -40,6 +40,10 @@ pub fn write_file_atomic(file: &Path, data: &[u8]) -> Result<()> {
     publish(file, data, true)
 }
 
+pub(super) fn write_new(file: &Path, data: &[u8]) -> Result<()> {
+    publish(file, data, false)
+}
+
 fn publish(dst: &Path, data: &[u8], replace: bool) -> Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let mut name = dst.as_os_str().to_owned();

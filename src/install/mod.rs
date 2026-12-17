@@ -1,5 +1,6 @@
 //! 小米电脑管家安装目录定位、版本目录解析、进程关闭与文件备份/还原。
 
+pub(crate) mod diagnostics;
 mod manager;
 pub(crate) use manager::ManagerSeries;
 pub use manager::{is_manager_60, manager_version_dir};
@@ -7,6 +8,8 @@ mod installers;
 pub(crate) use installers::validated_executable;
 pub use installers::{InstallerCandidate, InstallerFamily, discover_installers};
 pub mod pc_manager_installer;
+#[cfg(windows)]
+pub(crate) mod wait;
 pub mod xiaoai_installer;
 
 use anyhow::{Context, Result};
@@ -120,6 +123,7 @@ fn find_product_root(default_root: &str, product_dir: &str) -> Option<PathBuf> {
 /// 在安装根目录下找出版本号最高的版本目录（形如 `5.8.0.14`）。
 pub fn latest_version_dir(root: &Path) -> Result<PathBuf> {
     let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    let mut versions = Vec::new();
     for entry in fs::read_dir(root).with_context(|| format!("无法读取目录 {}", root.display()))?
     {
         let entry = entry?;
@@ -128,6 +132,7 @@ pub fn latest_version_dir(root: &Path) -> Result<PathBuf> {
         }
         let name = entry.file_name().to_string_lossy().to_string();
         if let Some(ver) = parse_version(&name) {
+            versions.push(name);
             let take = match &best {
                 Some((b, _)) => &ver > b,
                 None => true,
@@ -137,6 +142,15 @@ pub fn latest_version_dir(root: &Path) -> Result<PathBuf> {
             }
         }
     }
+    diagnostics::record(
+        "detection.versions",
+        serde_json::json!({
+            "root": root.to_string_lossy(),
+            "source": "directory",
+            "candidates": versions,
+            "selected": best.as_ref().map(|(_, path)| path.to_string_lossy()),
+        }),
+    );
     best.map(|(_, p)| p)
         .with_context(|| format!("在 {} 下未找到任何版本目录", root.display()))
 }

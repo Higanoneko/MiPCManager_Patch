@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
     version
 )]
 struct Cli {
+    /// 将本次识别和安装诊断写入新 JSON 文件（含本地路径，失败时也导出）
+    #[arg(long, global = true, value_name = "JSON")]
+    debug_log: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -30,7 +33,7 @@ enum Command {
     /// 6.0 控制中心和设置页解锁（保留真实机型，驱动与性能调整随设备显示）
     ControlCenter {
         #[command(subcommand)]
-        action: PatchAction,
+        action: ControlAction,
     },
     /// 局域网互联服务启动顺序与登录检查
     Continuity {
@@ -130,6 +133,42 @@ enum ContinuityAction {
         #[arg(long)]
         no_restart: bool,
     },
+}
+
+#[derive(Subcommand, Clone)]
+enum ControlAction {
+    /// 查看各项状态和可用于 --feature 的标识
+    Status {
+        #[arg(long)]
+        dll: Option<PathBuf>,
+    },
+    /// 应用指定功能，不指定时兼容旧版全量应用
+    Apply(ControlOptions),
+    /// 还原指定功能，不指定时兼容旧版全量还原
+    Revert(ControlOptions),
+}
+
+#[derive(clap::Args, Clone)]
+struct ControlOptions {
+    #[arg(long)]
+    dll: Option<PathBuf>,
+    #[arg(long)]
+    no_kill: bool,
+    /// 功能标识，可重复传入或用逗号分隔，例如 RemoteFileManager,MeetingAssistant
+    #[arg(long = "feature", value_delimiter = ',', value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    features: Vec<String>,
+}
+
+impl ControlOptions {
+    fn execute(self, apply: bool) -> Result<Vec<String>> {
+        if !self.features.is_empty() {
+            ops::update_selected_features(self.dll, self.no_kill, &self.features, apply)
+        } else if apply {
+            ops::apply_control_center(self.dll, self.no_kill)
+        } else {
+            ops::revert_control_center(self.dll, self.no_kill)
+        }
+    }
 }
 
 #[derive(Subcommand, Clone)]
@@ -275,7 +314,10 @@ impl From<ModeArg> for ops::BroadcastMode {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if cli.command.is_none() && cli.debug_log.is_some() {
+        cli.command = Some(Command::Status);
+    }
     if !matches!(
         cli.command,
         Some(
@@ -287,7 +329,7 @@ fn main() {
                     action: ContinuityAction::Status { .. }
                 }
                 | Command::ControlCenter {
-                    action: PatchAction::Status { .. }
+                    action: ControlAction::Status { .. }
                 }
                 | Command::Camera {
                     action: PatchAction::Status { .. }
@@ -302,7 +344,7 @@ fn main() {
     }
     let lang = i18n::detect_lang();
     let result = match cli.command {
-        Some(cmd) => run(cmd, lang),
+        Some(cmd) => run_cli(cmd, lang, cli.debug_log.as_deref()),
         #[cfg(feature = "cli")]
         None => ui::tui::run(),
         #[cfg(not(feature = "cli"))]
@@ -318,6 +360,27 @@ fn main() {
         );
         std::process::exit(1);
     }
+}
+
+fn run_cli(cmd: Command, lang: i18n::Lang, output: Option<&Path>) -> Result<()> {
+    let Some(path) = output else {
+        return run(cmd, lang);
+    };
+    if path.try_exists()? {
+        bail!("日志文件已存在，请更换文件名：{}", path.display());
+    }
+    let is_status = matches!(&cmd, Command::Status);
+    let result = run(cmd, lang);
+    if !is_status {
+        // CLI 没有界面自动刷新，失败后也补一次只读探测。
+        ops::installation_status();
+    }
+    match ops::export_debug_log(path, lang) {
+        Ok(lines) => print_log(lines),
+        Err(error) if result.is_err() => eprintln!("{error:#}"),
+        Err(error) => return Err(error),
+    }
+    result
 }
 
 fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
@@ -351,9 +414,9 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
         }
         Command::ControlCenter { action } => {
             print_log(match action {
-                PatchAction::Status { dll } => ops::control_center_status(dll)?,
-                PatchAction::Apply { dll, no_kill } => ops::apply_control_center(dll, no_kill)?,
-                PatchAction::Revert { dll, no_kill } => ops::revert_control_center(dll, no_kill)?,
+                ControlAction::Status { dll } => ops::control_center_status(dll)?,
+                ControlAction::Apply(options) => options.execute(true)?,
+                ControlAction::Revert(options) => options.execute(false)?,
             });
             Ok(())
         }
@@ -503,9 +566,10 @@ fn install(
     url: Option<String>,
     lang: i18n::Lang,
 ) -> Result<()> {
-    let patcher_dir = ops::patcher_dir()?;
-    let Some(installer) = choose_installer(family, explicit, url.as_deref(), &patcher_dir, lang)?
-    else {
+    let selection = ops::patcher_dir()
+        .and_then(|dir| choose_installer(family, explicit, url.as_deref(), &dir, lang));
+    ops::record_installer_selection(family, &selection);
+    let Some(installer) = selection? else {
         println!("{}", i18n::tr("cli.cancelled.install", lang));
         return Ok(());
     };

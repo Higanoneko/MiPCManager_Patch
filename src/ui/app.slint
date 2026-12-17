@@ -11,6 +11,13 @@ import {
 
 import "MiSans-Regular.ttf";
 
+export struct ControlChoice {
+    key: string,
+    settings: bool,
+    applied: bool,
+    selected: bool,
+}
+
 export component AppWindow inherits Window {
     in property <string> app-version;
     title: "MIPCPlus " + root.app-version;
@@ -68,12 +75,21 @@ export component AppWindow inherits Window {
     callback refresh();
     callback apply-continuity(bool, bool);
     callback revert-continuity(bool);
-    callback apply-control-center();
+    in property <[ControlChoice]> controls;
+    in property <int> selected-count;
+    in-out property <bool> show-controls;
+    in property <bool> installing;
+    callback select-control(int, bool);
+    callback select-controls(bool);
+    callback submit-controls(bool);
+    function close-controls() {
+        root.select-controls(false);
+        root.show-controls = false;
+    }
     callback midrop-status();
     callback request-midrop-trust();
     callback apply-midrop();
     callback revert-midrop();
-    callback revert-control-center();
     callback apply-locale(string);
     callback revert-locale();
     callback apply-device(string);
@@ -98,8 +114,11 @@ export component AppWindow inherits Window {
     callback confirm-operation();
     callback cancel-operation();
     callback clear-log();
+    callback export-debug-log();
+    in property <string> debug-export-status;
 
     VerticalLayout {
+        visible: !root.show-controls;
         padding: 12px;
         spacing: 8px;
 
@@ -187,10 +206,16 @@ export component AppWindow inherits Window {
 
                             HorizontalLayout {
                                 alignment: end;
+                                spacing: 6px;
                                 Button {
                                     enabled: !root.busy;
                                     height: 30px;
-                                    width: 106px;
+                                    text: root.tr("debug.export");
+                                    clicked => { root.export-debug-log(); }
+                                }
+                                Button {
+                                    enabled: !root.busy;
+                                    height: 30px;
                                     text: root.tr("btn.clear-log");
                                     clicked => { root.clear-log(); }
                                 }
@@ -402,24 +427,13 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                 }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Button {
-                                        height: 30px;
-                                        width: 80px;
-                                        primary: true;
-                                        text: root.tr("btn.apply");
-                                        enabled: root.full-features && !root.busy;
-                                        clicked => { root.apply-control-center(); }
-                                    }
-
-                                    Button {
-                                        height: 30px;
-                                        width: 80px;
-                                        text: root.tr("btn.revert");
-                                        enabled: root.full-features && !root.busy;
-                                        clicked => { root.revert-control-center(); }
-                                    }
+                                Button {
+                                    height: 30px;
+                                    width: 166px;
+                                    primary: true;
+                                    text: root.tr("control.choose");
+                                    enabled: root.full-features && !root.busy;
+                                    clicked => { root.show-controls = true; }
                                 }
                             }
 
@@ -790,6 +804,114 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.show-controls: FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-controls();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 28px;
+            spacing: 16px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.tr("patch.control.detail");
+                    font-size: 24px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: root.tr("control.select");
+                    enabled: root.selected-count < root.controls.length;
+                    clicked => { root.select-controls(true); }
+                }
+                Button {
+                    text: root.tr("control.clear");
+                    enabled: root.selected-count > 0;
+                    clicked => { root.select-controls(false); }
+                }
+            }
+            Text {
+                text: root.tr(root.controls.length == 0 ? "control.empty" : "control.hint");
+                color: Palette.foreground.with-alpha(0.75);
+            }
+            HorizontalLayout {
+                spacing: 20px;
+                for settings in [false, true]: Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Palette.foreground.with-alpha(0.15);
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        Text {
+                            text: root.tr(settings ? "control.settings" : "control.center");
+                            font-size: 18px;
+                            font-weight: 700;
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            VerticalLayout {
+                                alignment: start;
+                                spacing: 0px;
+                                for choice[index] in root.controls: Rectangle {
+                                    height: choice.settings == settings ? 48px : 0px;
+                                    visible: choice.settings == settings;
+                                    background: choice.selected ? Palette.accent-background.with-alpha(0.10) : transparent;
+                                    border-radius: 6px;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 10px;
+                                        spacing: 6px;
+                                        CheckBox {
+                                            text: root.tr(choice.key);
+                                            checked <=> choice.selected;
+                                            toggled => { root.select-control(index, self.checked); }
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.tr(choice.applied ? "control.on" : "control.off");
+                                            color: choice.applied ? Palette.accent-background : Palette.foreground.with-alpha(0.65);
+                                            vertical-alignment: center;
+                                            font-size: 13px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.tr("control.count") + "  " + root.selected-count + " / " + root.controls.length;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Button { text: root.tr("btn.cancel"); clicked => { root.close-controls(); } }
+                Button {
+                    text: root.tr("control.revert");
+                    enabled: root.selected-count > 0 && !root.busy;
+                    clicked => { root.submit-controls(false); }
+                }
+                Button {
+                    text: root.tr("control.apply");
+                    enabled: root.selected-count > 0 && !root.busy;
+                    primary: true;
+                    clicked => { root.submit-controls(true); }
+                }
+            }
+        }
+    }
+
     if root.show-confirm: Rectangle {
         x: 0;
         y: 0;
@@ -864,8 +986,8 @@ export component AppWindow inherits Window {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 400px;
-            height: 118px;
+            width: root.installing ? 470px : 400px;
+            height: root.installing ? (root.debug-export-status == "" ? 154px : 210px) : 118px;
             border-radius: 10px;
             background: Palette.background;
             border-color: Palette.foreground.with-alpha(0.18);
@@ -888,7 +1010,22 @@ export component AppWindow inherits Window {
                         overflow: elide;
                         max-width: 294px;
                     }
-                    Text { text: root.tr("operation.wait"); }
+                    Text { text: root.tr(root.installing ? "install.wait" : "operation.wait"); }
+                    if root.installing: HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: root.tr("debug.export");
+                            clicked => { root.export-debug-log(); }
+                        }
+                    }
+                    if root.installing && root.debug-export-status != "": Text {
+                        text: root.debug-export-status;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        max-height: 54px;
+                        max-width: 350px;
+                        font-size: 13px;
+                    }
                 }
             }
         }

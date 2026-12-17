@@ -75,6 +75,16 @@ fn explicit_full_feature_path_inside_pc_continuity_is_rejected() {
 }
 
 #[test]
+fn manager_rejects_xiaoai_before_preparing_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vJ_O_XiaoaiAgent_3.0.4.289_988cf645.exe");
+    fs::write(&path, b"fixture").unwrap();
+    let error = install_from_path(&path).unwrap_err();
+    assert!(error.to_string().contains("超级小爱"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn install_gating_rejects_coexisting_products() {
     use pc_manager_installer::InstallerKind;
     let manager_root = Path::new(r"C:\Program Files\MI\XiaomiPCManager");

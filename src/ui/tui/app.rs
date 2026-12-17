@@ -138,6 +138,7 @@ impl PatchRow {
 
     fn btn_labels(&self, lang: Lang) -> Vec<String> {
         match self {
+            PatchRow::ControlCenter => vec![i18n::tr("control.choose", lang).to_owned()],
             PatchRow::Midrop(support) => {
                 let mut buttons = vec![i18n::tr("btn.status", lang).to_owned()];
                 match support {
@@ -220,13 +221,9 @@ impl PatchRow {
                 });
             }
             (PatchRow::ControlCenter, 0) => {
-                app.start_operation(i18n::tr("op.control.apply", lang).into(), || {
-                    ops::apply_control_center(None, false)
-                });
-            }
-            (PatchRow::ControlCenter, 1) => {
-                app.start_operation(i18n::tr("op.control.revert", lang).into(), || {
-                    ops::revert_control_center(None, false)
+                app.control_menu = Some(ControlMenu {
+                    cursor: 0,
+                    selected: vec![false; app.controls.len()],
                 });
             }
             (PatchRow::Camera, 0) => {
@@ -310,7 +307,14 @@ struct InputMode {
 }
 
 // ── App state ────────────────────────────────────────────────────
+struct ControlMenu {
+    cursor: usize,
+    selected: Vec<bool>,
+}
+
 pub struct App {
+    controls: Vec<ops::ControlFeature>,
+    control_menu: Option<ControlMenu>,
     lang: Lang,
 
     tab: Tab,
@@ -348,6 +352,8 @@ impl App {
             rows: Vec::new(),
             patch_idx: 0,
             patch_btn_idx: 0,
+            controls: Vec::new(),
+            control_menu: None,
             installers: Vec::new(),
             install_idx: 0,
             uninstall_idx: 0,
@@ -399,7 +405,20 @@ impl App {
 
     // ── Keyboard ───────────────────────────────────────────────
     fn handle_key(&mut self, code: KeyCode) -> bool {
+        // 安装未结束时也能取走当前诊断，不启动第二个后台任务。
+        if matches!(code, KeyCode::Char('e' | 'E'))
+            && matches!(self.tab, Tab::Log | Tab::Install)
+            && self.input_mode.is_none()
+            && self.confirm_mode.is_none()
+        {
+            self.export_debug_log(ops::patcher_dir());
+            return true;
+        }
         if self.operation.is_some() {
+            return true;
+        }
+        if self.control_menu.is_some() {
+            self.handle_control_key(code);
             return true;
         }
         if self.input_mode.is_some() {
@@ -588,6 +607,52 @@ impl App {
         }
     }
 
+    fn handle_control_key(&mut self, code: KeyCode) {
+        let Some(menu) = &mut self.control_menu else {
+            return;
+        };
+        let last = self.controls.len().saturating_sub(1);
+        match code {
+            KeyCode::Esc => self.control_menu = None,
+            KeyCode::Up | KeyCode::Char('k') => menu.cursor = menu.cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => menu.cursor = (menu.cursor + 1).min(last),
+            KeyCode::Home => menu.cursor = 0,
+            KeyCode::End => menu.cursor = last,
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(value) = menu.selected.get_mut(menu.cursor) {
+                    *value = !*value;
+                }
+            }
+            KeyCode::Char('s' | 'S') => {
+                let select = !menu.selected.iter().all(|&v| v);
+                menu.selected.fill(select);
+            }
+            KeyCode::Char(ch @ ('a' | 'A' | 'r' | 'R')) => {
+                let keys: Vec<_> = self
+                    .controls
+                    .iter()
+                    .zip(&menu.selected)
+                    .filter(|(_, selected)| **selected)
+                    .map(|(c, _)| c.key.clone())
+                    .collect();
+                if keys.is_empty() {
+                    return;
+                }
+                self.control_menu = None;
+                let apply = ch.eq_ignore_ascii_case(&'a');
+                let title = if apply {
+                    "op.control.apply"
+                } else {
+                    "op.control.revert"
+                };
+                self.start_operation(i18n::tr(title, self.lang).into(), move || {
+                    ops::update_selected_features(None, false, &keys, apply)
+                });
+            }
+            _ => {}
+        }
+    }
+
     fn handle_install_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Up | KeyCode::Char('k') => {
@@ -600,7 +665,8 @@ impl App {
             KeyCode::Enter => {
                 if let Some(candidate) = self.installers.get(self.install_idx).cloned() {
                     let label = format!(
-                        "{} · {}",
+                        "{} · {} · {}",
+                        i18n::tr("install.wait", self.lang),
                         candidate.family.label_for(&candidate.path, self.lang),
                         candidate.path.display()
                     );
@@ -609,6 +675,19 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn export_debug_log(&mut self, dir: Result<std::path::PathBuf>) {
+        match dir
+            .and_then(|dir| ops::export_debug_log(&dir.join(ops::debug_log_filename()), self.lang))
+        {
+            Ok(lines) => self.log.extend(lines),
+            Err(error) => self.log.push(format!(
+                "✗ {} · {error:#}",
+                i18n::tr("debug.failed", self.lang)
+            )),
+        }
+        self.log_offset = 0;
     }
 
     fn handle_log_key(&mut self, code: KeyCode) {
@@ -653,6 +732,8 @@ impl App {
     }
 
     fn set_status(&mut self, status: ops::InstallationStatus) {
+        self.control_menu = None;
+        self.controls = status.controls;
         self.rows = PatchRow::available(status.features);
         self.patch_idx = self.patch_idx.min(self.rows.len().saturating_sub(1));
         self.patch_btn_idx = self.patch_btn_idx.min(
@@ -728,6 +809,9 @@ impl App {
         let area = f.area();
         let bg = Block::default().style(Style::default().bg(theme::BG));
         f.render_widget(bg, area);
+        if let Some(menu) = &self.control_menu {
+            return self.render_controls(f, area, menu);
+        }
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -938,6 +1022,73 @@ impl App {
         );
     }
 
+    fn render_controls(&self, f: &mut Frame, area: Rect, menu: &ControlMenu) {
+        let tr = |key| i18n::tr(key, self.lang);
+        let [header, body, footer] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(1),
+            Constraint::Length(2),
+        ])
+        .areas(area);
+        let count = menu.selected.iter().filter(|&&v| v).count();
+        let title = format!(
+            " {}    {} {count}/{}",
+            tr("patch.control.detail"),
+            tr("control.count"),
+            self.controls.len()
+        );
+        f.render_widget(Paragraph::new(title).style(theme::header_title()), header);
+        f.render_widget(
+            Paragraph::new(tr("control.keys"))
+                .style(theme::shortcut_bar())
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+            footer,
+        );
+        if self.controls.is_empty() {
+            f.render_widget(
+                Paragraph::new(tr("control.empty")).style(theme::item_hint()),
+                body,
+            );
+            return;
+        }
+        let items = self
+            .controls
+            .iter()
+            .zip(&menu.selected)
+            .map(|(feature, &selected)| {
+                let mark = if selected { "[x]" } else { "[ ]" };
+                let state = tr(if feature.applied {
+                    "control.on"
+                } else {
+                    "control.off"
+                });
+                let group = tr(if feature.settings {
+                    "control.settings"
+                } else {
+                    "control.center"
+                });
+                let label = feature.label(self.lang);
+                let row = if body.width < 64 {
+                    format!("{mark} {state}  {label}")
+                } else {
+                    format!("{mark} {state}  {label}  ·  {group}")
+                };
+                ListItem::new(row).style(if selected {
+                    Style::default().fg(theme::CYAN)
+                } else {
+                    theme::item_normal()
+                })
+            });
+        let mut state = ratatui::widgets::ListState::default().with_selected(Some(menu.cursor));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(theme::item_selected())
+                .highlight_symbol("› "),
+            body,
+            &mut state,
+        );
+    }
+
     fn render_install(&self, f: &mut Frame, area: Rect) {
         let block = widgets::draw_content_block(i18n::tr("section.install", self.lang), true);
         let inner = block.inner(area);
@@ -1029,7 +1180,9 @@ impl App {
 
     fn render_shortcuts(&self, f: &mut Frame, area: Rect) {
         let lang = self.lang;
-        let text = if self.input_mode.is_some() {
+        let text = if self.operation.is_some() && matches!(self.tab, Tab::Log | Tab::Install) {
+            i18n::tr("debug.wait", lang)
+        } else if self.input_mode.is_some() {
             i18n::tr("tui.shortcuts.input", lang)
         } else if self.confirm_mode.is_some() {
             return;
@@ -1175,6 +1328,50 @@ mod tests {
     }
 
     #[test]
+    fn control_menu_keeps_selection_separate_from_state_and_blocks_empty_actions() {
+        let mut app = App::new(Lang::Zh, || ops::InstallationStatus {
+            features: ops::Features {
+                manager: true,
+                control_center: true,
+                ..Default::default()
+            },
+            controls: ["RemoteFileManager", "MeetingAssistant"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, key)| ops::ControlFeature {
+                    key: key.into(),
+                    applied: i == 0,
+                    settings: true,
+                })
+                .collect(),
+            ..Default::default()
+        });
+        app.patch_idx = app
+            .rows
+            .iter()
+            .position(|row| *row == PatchRow::ControlCenter)
+            .unwrap();
+        app.handle_key(KeyCode::Enter);
+        for ch in ['a', 'r'] {
+            app.handle_key(KeyCode::Char(ch));
+            assert!(app.operation.is_none() && app.control_menu.is_some());
+        }
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Char(' '));
+        assert_eq!(app.control_menu.as_ref().unwrap().selected, [false, true]);
+        for width in [30, 100] {
+            let mut term = Terminal::new(TestBackend::new(width, 8)).unwrap();
+            term.draw(|f| app.render(f)).unwrap();
+        }
+        app.handle_key(KeyCode::Char('s'));
+        assert_eq!(app.control_menu.as_ref().unwrap().selected, [true, true]);
+        assert!(app.handle_key(KeyCode::Esc));
+        assert!(app.control_menu.is_none() && app.controls[0].applied);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.control_menu.as_ref().unwrap().selected, [false, false]);
+    }
+
+    #[test]
     fn installer_navigation_preserves_the_actual_selection_across_refresh() {
         let mut app = App::new(Lang::Zh, ops::InstallationStatus::default);
         app.tab = Tab::Install;
@@ -1295,6 +1492,32 @@ mod tests {
                 terminal.draw(|frame| app.render(frame)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn exports_without_interrupting_a_running_task() {
+        let mut app = App::new(Lang::Zh, ops::InstallationStatus::default);
+        let temp = tempfile::tempdir().unwrap();
+        let (finish, wait) = std::sync::mpsc::channel();
+        app.tab = Tab::Install;
+        app.start_operation("fixture".into(), move || {
+            wait.recv()?;
+            Ok(Vec::new())
+        });
+        app.export_debug_log(Ok(temp.path().to_owned()));
+        let exported = std::fs::read_dir(temp.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(exported).unwrap()).unwrap();
+        assert_eq!(data["schema_version"], 1);
+        assert!(app.operation.is_some() && app.log.last().unwrap().contains("已保存"));
+        finish.send(()).unwrap();
+        app.finish_operation();
+        assert!(app.operation.is_none());
     }
 
     #[test]

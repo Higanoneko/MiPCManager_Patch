@@ -9,7 +9,8 @@ use crate::{i18n, infra::powershell::system_powershell_path};
 ///
 /// - `XiaomiPcManager`：完整版小米电脑管家，6.0 不再使用机型伪装。
 /// - `PcContinuity`：小米互联 / 互联互通，支持地区设置和局域网互联修复。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstallerKind {
     XiaomiPcManager,
     PcContinuity,
@@ -56,35 +57,6 @@ pub fn classify_installer(installer: &Path) -> InstallerKind {
 /// 在 Patcher 同目录中查找小米电脑管家 / 小米互联安装包。
 pub fn find_local_installers(dir: &Path) -> Result<Vec<PathBuf>> {
     super::InstallerFamily::Manager.find_in(dir)
-}
-
-/// 只有明确识别的旧版管家、独立互联才继续使用旧流程。版本未知时普通启动。
-pub(crate) fn legacy_installer(installer: &Path) -> bool {
-    let name = installer
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let continuity = classify_installer(installer) == InstallerKind::PcContinuity;
-    let Some((prefix, suffix)) = name.split_once("xiaomipcmanager") else {
-        return continuity;
-    };
-    if continuity {
-        return false;
-    }
-    // 只接受产品名之后的单个明确旧版本。混合版本或 6.0 等不完整版本均普通启动。
-    fn versions(name: &str) -> impl Iterator<Item = Vec<u64>> + '_ {
-        name.split(|ch: char| !ch.is_ascii_digit() && ch != '.')
-            .filter_map(super::parse_version)
-            .filter(|parts| parts.len() >= 2)
-    }
-    if versions(prefix).any(|v| v[0] >= 6) {
-        return false;
-    }
-    let mut versions = versions(suffix);
-    versions.next().is_some_and(|v| {
-        v.len() >= 3 && super::ManagerSeries::from_version(&v) == super::ManagerSeries::Legacy
-    }) && versions.next().is_none()
 }
 
 /// 返回 Patcher 可执行文件所在目录。
@@ -148,6 +120,10 @@ pub fn download_installer(url: &str, target_dir: &Path) -> Result<PathBuf> {
         .env("MIPCM_DOWNLOAD_TARGET", &temporary)
         .status()
         .context("无法启动 Windows PowerShell 下载安装包")?;
+    super::diagnostics::record(
+        "download.exit",
+        serde_json::json!({"exit_code": status.code()}),
+    );
     if !status.success() {
         let _ = fs::remove_file(&temporary);
         bail!("Windows PowerShell 下载失败（退出码：{status}）");
@@ -155,16 +131,6 @@ pub fn download_installer(url: &str, target_dir: &Path) -> Result<PathBuf> {
     fs::rename(&temporary, &target)
         .with_context(|| format!("无法将下载文件保存为 {}", target.display()))?;
     Ok(target)
-}
-
-/// 普通安装不准备设备代理，也不改动机型配置。
-pub(crate) fn launch_plain(installer: &Path) -> Result<u32> {
-    let parent = installer.parent().context("无法确定安装包所在目录")?;
-    let child = Command::new(installer)
-        .current_dir(parent)
-        .spawn()
-        .with_context(|| format!("无法启动安装包 {}", installer.display()))?;
-    Ok(child.id())
 }
 
 #[cfg(test)]
@@ -258,25 +224,21 @@ mod tests {
             classify_installer_filename("小米互联最新版本_1.1.2.36.txt"),
             None
         );
-        assert!(legacy_installer(Path::new("HyperConnect_2.0.0.429.exe")));
-        assert!(legacy_installer(Path::new(
-            "PC_XiaomiPCManager_5.8.0.95.exe"
-        )));
-        assert!(!legacy_installer(Path::new(
-            "PC_XiaomiPCManager_6.0.0.39.exe"
-        )));
     }
 
     #[test]
-    fn discovery_does_not_select_legacy_mode_for_unknown_or_modern_names() {
+    fn classifies_unknown_and_modern_manager_names() {
         for name in [
             "XiaomiPCManager.exe",
             "XiaomiPCManager6.0.2.47.EXE",
             "PreXiaomiPCManager_5.8.0.77_6.0.2.47.exe",
             "xiaomipcmanager-latest.exe",
         ] {
-            assert!(classify_installer_filename(name).is_some(), "{name}");
-            assert!(!legacy_installer(Path::new(name)), "{name}");
+            assert_eq!(
+                classify_installer_filename(name),
+                Some(InstallerKind::XiaomiPcManager),
+                "{name}"
+            );
         }
     }
 

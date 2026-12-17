@@ -1,12 +1,10 @@
-//! 旧版安装兼容流程，仅由产品操作在明确识别旧版时调用。
-//! 6.0 和版本未知的安装包由 install 层直接启动。
+//! 管家/互联安装包的唯一启动通道。
+//! 启动前部署内嵌 `msimg32.dll`、写入安装阶段机型，再注入代理并旁路机型/Win11 门闸。
+//! 6.0 只在运行期停用设备伪装；后续调整安装绕过行为时直接替换内嵌 DLL。
 
-use crate::{
-    infra::{
-        bytes::find_bytes,
-        pe::{off_to_rva, parse_pe_sections},
-    },
-    install::pc_manager_installer::legacy_installer,
+use crate::infra::{
+    bytes::find_bytes,
+    pe::{off_to_rva, parse_pe_sections},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -25,9 +23,6 @@ fn prepare_installer(installer: &Path) -> Result<PathBuf> {
     if !is_exe {
         bail!("安装包必须是 .exe 文件：{}", installer.display());
     }
-    if !legacy_installer(installer) {
-        bail!("6.0 和版本未知的电脑管家安装包无需设备伪装");
-    }
     let parent = installer.parent().context("无法确定安装包所在目录")?;
     crate::patches::device::deploy_proxy(parent)
 }
@@ -43,9 +38,6 @@ pub(crate) fn launch_installer(installer: &Path) -> Result<u32> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     {
         bail!("请选择有效的 .exe 安装包");
-    }
-    if !legacy_installer(&installer) {
-        bail!("仅明确识别的旧版安装包可以使用旧版兼容流程");
     }
     let proxy = parent.join(crate::patches::device::PROXY_DLL_NAME);
     let previous_proxy = match fs::read(&proxy) {
@@ -745,8 +737,9 @@ mod tests {
     }
 
     #[test]
-    fn version_six_installer_never_prepares_a_legacy_proxy() {
+    fn prepares_embedded_proxy_for_every_manager_installer_name() {
         let dir = tempfile::tempdir().unwrap();
+        let proxy = dir.path().join(crate::patches::device::PROXY_DLL_NAME);
         for name in [
             "PC_XiaomiPCManager_stable_6.0.2.30_abc.exe",
             "XiaomiPCManagerInstaller.exe",
@@ -758,13 +751,11 @@ mod tests {
             "6.0.0.39_XiaomiPCManager_5.8.0.74.exe",
         ] {
             let installer = dir.path().join(name);
-            assert!(!legacy_installer(&installer), "{name}");
             fs::write(&installer, b"not an installer").unwrap();
-            assert!(prepare_installer(&installer).is_err());
-            assert!(!dir.path().join("msimg32.dll").exists());
-            assert_eq!(
-                crate::patches::device::try_current_spoof_model().unwrap(),
-                None
+            assert_eq!(prepare_installer(&installer).unwrap(), proxy, "{name}");
+            assert!(
+                crate::patches::device::proxy_is_current(dir.path()),
+                "{name} 安装前也应部署 msimg32.dll"
             );
         }
     }
