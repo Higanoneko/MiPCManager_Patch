@@ -1,8 +1,8 @@
 # Fixed Task Scheduler adapter. All parameters are data supplied by the Rust host.
 $ErrorActionPreference = 'Stop'
-$taskName = 'MiPCM_ContinuityLogonGuard'
+$taskName = $env:MIPCM_GUARD_TASK
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$description = 'MiPCM Patch 3.0 | Check Xiaomi continuity after sign-in | ' + $env:MIPCM_GUARD_ROOT
+$description = 'MIPCPlus | Check Xiaomi continuity after sign-in | ' + $env:MIPCM_GUARD_ROOT
 $program = $env:MIPCM_GUARD_PROGRAM
 $arguments = $env:MIPCM_GUARD_ARGUMENTS
 
@@ -28,11 +28,20 @@ function Test-ContinuityTask($definition) {
 $scheduler = [Activator]::CreateInstance([type]::GetTypeFromProgID('Schedule.Service'))
 $scheduler.Connect()
 $folder = $scheduler.GetFolder('\')
-$existing = $null
-try { $existing = $folder.GetTask($taskName) }
-catch {
-    $cause = $_.Exception.GetBaseException()
-    if ($cause.HResult -ne -2147024894) { throw }
+function Get-ContinuityTask([string]$name) {
+    try { return $folder.GetTask($name) }
+    catch {
+        if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw }
+    }
+}
+$existing = Get-ContinuityTask $taskName
+$previous = Get-ContinuityTask $env:MIPCM_GUARD_PREVIOUS
+if ($previous) {
+    # Keep an existing MiPCM guard until explicitly removed. Never create a second logon task.
+    if ($existing) { return 'other' }
+    $existing = $previous
+    $taskName = $env:MIPCM_GUARD_PREVIOUS
+    $description = 'MiPCM Patch 3.0 | Check Xiaomi continuity after sign-in | ' + $env:MIPCM_GUARD_ROOT
 }
 if ($existing -and !(Test-ContinuityTask $existing.Definition)) { return 'other' }
 switch ($env:MIPCM_GUARD_MODE) {

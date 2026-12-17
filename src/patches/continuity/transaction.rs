@@ -262,7 +262,7 @@ pub(super) fn run(
         ));
     }
     if plan.next.guard {
-        log.push(format!("✓ 已启用当前用户登录检查：{LOGON_TASK_NAME}"));
+        log.push("✓ 已启用当前用户登录检查。".into());
     } else if guard == Guard::Owned {
         log.push("✓ 已移除本工具的登录检查。".into());
     }

@@ -177,7 +177,11 @@ fn legacy(content: &str, live: &Inventory) -> Result<Journal> {
             "started_disabled" => {
                 member_of(value)?;
             }
-            "task" if value == LOGON_TASK_NAME && !state.guard => state.guard = true,
+            "task"
+                if matches!(value, PREVIOUS_LOGON_TASK_NAME | LOGON_TASK_NAME) && !state.guard =>
+            {
+                state.guard = true
+            }
             _ => bail!("无法识别的互联旧记录"),
         }
     }
@@ -215,6 +219,7 @@ mod tests {
         for input in [
             "version=1\nservice=dist_service|demand|RpcSs\n",
             "version=2\nconflict=micont_service|auto|RpcSs|delayed-auto|RpcSs/MiService\ntask=\\MiPCM_ContinuityLogonGuard\n",
+            "version=2\ntask=\\MIPCPlus_ContinuityLogonGuard\n",
         ] {
             let journal = decode(input, &live).unwrap();
             save(tmp.path(), &journal).unwrap();
@@ -231,6 +236,7 @@ mod tests {
             "version=2\nservice=dist_service|demand|Added|delayed-auto|micont_service",
             "version=2\nservice=dist_service|auto|\nconflict=DIST_SERVICE|auto|",
             "version=2\ntask=SomeOtherTask",
+            "version=2\ntask=\\MiPCM_ContinuityLogonGuard\ntask=\\MIPCPlus_ContinuityLogonGuard",
             "version=3\nservice=micont_service|auto|",
             "{}",
             "",

@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CORE_SERVICE: &str = "micont_service";
-pub const LOGON_TASK_NAME: &str = r"\MiPCM_ContinuityLogonGuard";
+pub const LOGON_TASK_NAME: &str = r"\MIPCPlus_ContinuityLogonGuard";
+const PREVIOUS_LOGON_TASK_NAME: &str = r"\MiPCM_ContinuityLogonGuard";
 const SSO: &str = "MiService";
 const LOCK: &str = r"Global\MiPCM_ContinuityMaintenance_v3";
 
@@ -244,7 +245,7 @@ fn status(host: &dyn Host, root: &Path) -> Result<Status> {
         }
         if journal.state.guard {
             lines.push(match host.guard(root) {
-                Ok(Guard::Owned) => format!("  登录检查：已启用 {LOGON_TASK_NAME}"),
+                Ok(Guard::Owned) => "  登录检查：已启用".into(),
                 Ok(Guard::Other) => "  登录检查：同名任务已变化或来自其它安装。".into(),
                 Ok(Guard::Absent) => "  登录检查：任务缺失。".into(),
                 Err(error) => format!("  登录检查：无法读取（{error:#}）"),

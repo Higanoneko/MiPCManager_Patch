@@ -25,6 +25,14 @@ fn task(root: &Path, mode: &'static str) -> Result<String> {
     let output = powershell::run_with_env(
         TASK,
         &[
+            (
+                "MIPCM_GUARD_TASK",
+                LOGON_TASK_NAME.trim_start_matches('\\').as_ref(),
+            ),
+            (
+                "MIPCM_GUARD_PREVIOUS",
+                PREVIOUS_LOGON_TASK_NAME.trim_start_matches('\\').as_ref(),
+            ),
             ("MIPCM_GUARD_PROGRAM", program.as_os_str()),
             ("MIPCM_GUARD_ARGUMENTS", args.as_ref()),
             ("MIPCM_GUARD_ROOT", root.as_os_str()),
