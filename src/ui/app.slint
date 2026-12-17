@@ -37,6 +37,7 @@ export component AppWindow inherits Window {
     in-out property <bool> control-center-supported: false;
     in property <bool> midrop-visible;
     in property <bool> midrop-apply-enabled;
+    in property <bool> midrop-trust-enabled;
     in property <bool> midrop-revert-enabled;
     in property <string> midrop-hint;
     in-out property <bool> legacy-device-supported: false;
@@ -44,6 +45,7 @@ export component AppWindow inherits Window {
     in-out property <bool> camera-supported: false;
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
+    in property <bool> confirm-trust;
     in-out property <string> url-input;
     in-out property <int> manager-choice: 0;
     in-out property <int> xiaoai-choice: 0;
@@ -67,6 +69,7 @@ export component AppWindow inherits Window {
     callback revert-continuity(bool);
     callback apply-control-center();
     callback midrop-status();
+    callback request-midrop-trust();
     callback apply-midrop();
     callback revert-midrop();
     callback revert-control-center();
@@ -91,8 +94,8 @@ export component AppWindow inherits Window {
     callback start-xiaoai-install(string);
     callback uninstall-msix();
     callback request-uninstall();
-    callback confirm-uninstall();
-    callback cancel-uninstall();
+    callback confirm-operation();
+    callback cancel-operation();
     callback clear-log();
 
     VerticalLayout {
@@ -436,6 +439,13 @@ export component AppWindow inherits Window {
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
+                                    if root.midrop-trust-enabled: Button {
+                                        height: 30px;
+                                        min-width: 96px;
+                                        text: root.tr("btn.midrop.trust");
+                                        enabled: !root.busy && !root.show-confirm;
+                                        clicked => { root.request-midrop-trust(); }
+                                    }
                                     if root.midrop-apply-enabled: Button {
                                         height: 30px;
                                         width: 80px;
@@ -808,7 +818,7 @@ export component AppWindow inherits Window {
                         padding: 20px;
                         spacing: 16px;
                         Text {
-                            text: root.tr("section.confirm.uninstall");
+                            text: root.confirm-trust ? root.tr("op.midrop.trust") : root.tr("section.confirm.uninstall");
                             font-size: 16px;
                             font-weight: 700;
                         }
@@ -817,7 +827,7 @@ export component AppWindow inherits Window {
                             text: root.confirm-desc;
                             font-size: 16px;
                             wrap: word-wrap;
-                            max-width: root.width - 120px;
+                            max-width: root.confirm-trust ? 550px : root.width - 120px;
                         }
 
                         HorizontalLayout {
@@ -827,15 +837,16 @@ export component AppWindow inherits Window {
                                 enabled: !root.busy;
                                 height: 30px;
                                 text: root.tr("btn.cancel");
-                                clicked => { root.cancel-uninstall(); }
+                                primary: root.confirm-trust;
+                                clicked => { root.cancel-operation(); }
                             }
 
                             Button {
                                 enabled: !root.busy;
                                 height: 30px;
-                                text: root.tr("btn.confirm");
-                                primary: true;
-                                clicked => { root.confirm-uninstall(); }
+                                text: root.confirm-trust ? root.tr("btn.midrop.trust.confirm") : root.tr("btn.confirm");
+                                primary: !root.confirm-trust;
+                                clicked => { root.confirm-operation(); }
                             }
                         }
                     }

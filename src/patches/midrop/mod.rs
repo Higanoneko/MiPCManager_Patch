@@ -8,23 +8,36 @@ mod deploy;
 mod payload;
 #[cfg(windows)]
 pub use deploy::{apply, current_state, revert};
+#[cfg(windows)]
+pub(crate) use deploy::{certificate, trust_certificate};
 
 #[cfg(not(windows))]
 use super::PatchOutcome;
 #[cfg(not(windows))]
 use anyhow::Result;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Distribution {
-    Missing,
-    Development,
-    Signed,
+#[derive(Debug, PartialEq, Eq)]
+pub enum Trust {
+    Trusted,
+    NeedsConsent,
+    Blocked(String),
 }
 
 #[derive(Debug)]
-pub struct LocalCertificate {
+pub struct Certificate {
     pub sha256: String,
-    pub trusted: bool,
+    pub expires: &'static str,
+    pub self_signed: bool,
+    pub trust: Trust,
+}
+
+#[cfg(not(windows))]
+pub(crate) fn certificate() -> Option<Certificate> {
+    None
+}
+#[cfg(not(windows))]
+pub(crate) fn trust_certificate(_sha256: &str) -> Result<PatchOutcome> {
+    anyhow::bail!("MiDropExt 仅支持 Windows 11 x64")
 }
 
 /// 包注册与客户端可用性独立，卸载管家后仍能撤销菜单。
@@ -34,9 +47,7 @@ pub struct Status {
     pub healthy: bool,
     pub legacy: bool,
     pub supported: bool,
-    pub developer_mode: bool,
-    pub distribution: Distribution,
-    pub local_certificate: Option<LocalCertificate>,
+    pub certificate: Option<Certificate>,
     pub client: Option<Client>,
     pub pending_cleanup: bool,
 }

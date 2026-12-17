@@ -1,17 +1,19 @@
 //! 只管理本工具的包身份。旧版另有卸载入口，厂商 DLL 与菜单注册原样保留。
 use super::{
-    Distribution, Status, detect_client,
+    Certificate, Status, Trust, detect_client,
     payload::{self, EMBEDDED, MANIFEST, Payload},
 };
 use crate::{
     infra::{
         appx::{self, Package, Packages},
+        certificate::{trust_person, trusted_signer},
         lock, registry,
     },
     install::write_file_atomic,
     patches::PatchOutcome,
 };
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "Higanoneko.MiPCM.MiDropExt";
@@ -22,7 +24,8 @@ const LOCK: &str = r"Local\MiPCM.MiDropExt.Deployment";
 
 trait Host {
     fn package(&self) -> Result<Option<Package>>;
-    fn install(&self, path: &Path, development: bool) -> Result<()>;
+    fn trusted(&self, payload: Payload) -> Result<bool>;
+    fn install(&self, path: &Path) -> Result<()>;
     fn remove(&self, full_name: &str) -> Result<()>;
 }
 
@@ -30,8 +33,11 @@ impl Host for Packages {
     fn package(&self) -> Result<Option<Package>> {
         self.query(NAME, PUBLISHER)
     }
-    fn install(&self, path: &Path, development: bool) -> Result<()> {
-        Packages::install(self, path, development)
+    fn trusted(&self, payload: Payload) -> Result<bool> {
+        trusted_signer(payload.der, payload.self_signed)
+    }
+    fn install(&self, path: &Path) -> Result<()> {
+        Packages::install(self, path)
     }
     fn remove(&self, full_name: &str) -> Result<()> {
         Packages::remove(self, full_name)
@@ -65,46 +71,59 @@ fn supported() -> Result<bool> {
     Ok(build >= 22000 && arch == PROCESSOR_ARCHITECTURE_AMD64)
 }
 
-fn local_certificate() -> Option<super::LocalCertificate> {
-    #[cfg(midrop_local_certificate)]
-    {
-        use sha2::{Digest, Sha256};
-        const DER: &[u8] = include_bytes!(env!("MIPCM_MIDROP_DER"));
-        Some(super::LocalCertificate {
-            sha256: format!("{:X}", Sha256::digest(DER)),
-            trusted: appx::trusted_people_contains(DER),
+pub(crate) fn certificate() -> Option<Certificate> {
+    let payload = EMBEDDED?;
+    Some(Certificate {
+        sha256: format!("{:X}", Sha256::digest(payload.der)),
+        expires: payload.expires,
+        self_signed: payload.self_signed,
+        trust: match payload
+            .verify()
+            .and_then(|_| trusted_signer(payload.der, payload.self_signed))
+        {
+            Ok(true) => Trust::Trusted,
+            Ok(false) => Trust::NeedsConsent,
+            Err(error) => Trust::Blocked(format!("{error:#}")),
+        },
+    })
+}
+
+/// 只接受确认时显示的指纹，证书始终来自当前二进制里的签名包。
+pub(crate) fn trust_certificate(confirmed_sha256: &str) -> Result<PatchOutcome> {
+    lock::exclusive(LOCK, || {
+        let payload = EMBEDDED.context("未内嵌 MiDropExt 签名包")?;
+        payload.verify()?;
+        ensure!(payload.self_signed, "仅支持安装内嵌的自签名证书");
+        ensure!(
+            format!("{:X}", Sha256::digest(payload.der)) == confirmed_sha256,
+            "待安装证书与确认时的指纹不一致"
+        );
+        Ok(if trust_person(payload.der)? {
+            PatchOutcome::Patched
+        } else {
+            PatchOutcome::AlreadyPatched
         })
-    }
-    #[cfg(not(midrop_local_certificate))]
-    None
+    })
 }
 
 fn inspect(host: &Packages, root: &Path) -> Result<Status> {
     let package = host.package()?;
     let legacy = host.query(LEGACY, "CN=cnbluefire")?.is_some();
-    let mut healthy = package.as_ref().is_some_and(|item| {
-        item.healthy && (EMBEDDED.mode == Distribution::Missing || same(item, root, EMBEDDED))
-    });
+    let mut healthy = package
+        .as_ref()
+        .is_some_and(|item| item.healthy && (EMBEDDED.is_none() || same(item)));
     if let Some(item) = &package
         && item.development
     {
         healthy &= item.path == root && item.path.join(MANIFEST).is_file();
-        if EMBEDDED.mode == Distribution::Development {
-            healthy &= payload::matches(root, EMBEDDED).unwrap_or(false);
-        }
     }
     Ok(Status {
         installed: package.as_ref().map(|item| item.version.clone()),
         healthy,
         legacy,
         supported: supported()?,
-        developer_mode: registry::machine_dword(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
-            "AllowDevelopmentWithoutDevLicense",
-        )? == Some(1),
-        distribution: EMBEDDED.mode,
-        local_certificate: local_certificate(),
         client: detect_client(),
+        certificate: certificate(),
         pending_cleanup: package.is_none() && payload::pending(root)?,
     })
 }
@@ -123,75 +142,53 @@ fn preflight(status: &Status) -> Result<()> {
         !status.legacy,
         "旧版 MiDrop Ext 仍在使用中。为避免重复菜单，请先在卸载区单独移除旧版"
     );
-    match status.distribution {
-        Distribution::Missing => {
-            bail!("此构建未内嵌 MiDropExt，请使用完整构建或运行 midrop/Build.ps1 构建")
-        }
-        Distribution::Development => ensure!(
-            status.developer_mode,
-            "此构建使用开发注册，需要系统已开启开发者模式，或改用内嵌签名 MSIX 的版本。未改变系统设置"
+    let cert = status
+        .certificate
+        .as_ref()
+        .context("缺少扩展签名证书，未释放 MiDropExt")?;
+    match &cert.trust {
+        Trust::Trusted => Ok(()),
+        Trust::NeedsConsent => bail!(
+            "签名证书尚未受信任，未释放 MiDropExt。请核对 SHA-256（{}）并运行 midrop trust。",
+            cert.sha256
         ),
-        Distribution::Signed => {
-            if let Some(cert) = &status.local_certificate {
-                ensure!(
-                    cert.trusted,
-                    "未在本地计算机的「受信任的人」中找到随包证书，请先核对 MiDropExt.cer 的 SHA-256（{}）。工具不会自动安装证书。",
-                    cert.sha256
-                );
-            }
-        }
+        Trust::Blocked(reason) => bail!("签名验证失败，未释放 MiDropExt。{reason}"),
     }
-    Ok(())
 }
 
-fn same(package: &Package, root: &Path, payload: Payload) -> bool {
-    package.version == VERSION
-        && package.development == (payload.mode == Distribution::Development)
-        && (!package.development || package.path == root)
+fn same(package: &Package) -> bool {
+    package.version == VERSION && !package.development
 }
 
-fn install(
-    host: &dyn Host,
-    root: &Path,
-    status: &Status,
-    payload: Payload,
-) -> Result<PatchOutcome> {
+fn install(host: &dyn Host, status: &Status, payload: Option<Payload>) -> Result<PatchOutcome> {
     if let Some(registered) = host.package()? {
         ensure!(
-            same(&registered, root, payload) && registered.healthy && status.healthy,
+            same(&registered) && registered.healthy && status.healthy,
             "已注册的 MiDropExt 与当前构建不同或文件不完整，请先还原后再应用"
         );
         return Ok(PatchOutcome::AlreadyPatched);
     }
+    let payload = payload.context("未内嵌签名的 MiDropExt，请使用完整构建")?;
     preflight(status)?;
-    let temporary;
-    let dev = payload.mode == Distribution::Development;
-    let (path, created) = if dev {
-        (root.join(MANIFEST), payload::stage(root, payload)?)
-    } else {
-        temporary = tempfile::tempdir()?;
-        let path = temporary.path().join("MiDropExt.msix");
-        write_file_atomic(&path, payload.data[0])?;
-        (path, false)
-    };
-    let registered = host.install(&path, dev);
-    // 部署操作可能已生效而回读失败。此时保留文件，禁止删掉已注册的 COM 服务器。
+    payload.verify()?;
+    // 不能依赖界面或上一次探测的缓存。重新核对实际载荷的证书后才允许创建临时目录。
+    ensure!(
+        host.trusted(payload)?,
+        "证书信任已变化，未释放 MiDropExt，请刷新后重试"
+    );
+    let temporary = tempfile::tempdir()?;
+    let path = temporary.path().join("MiDropExt.msix");
+    write_file_atomic(&path, payload.msix)?;
+    host.install(&path)?;
     let current = host
         .package()
-        .context("无法复查扩展包，请先查看状态再重试")?;
-    if let Some(pkg) = current {
-        ensure!(
-            same(&pkg, root, payload) && pkg.healthy,
-            "注册结果不匹配，已保留现有扩展文件，请先检查状态"
-        );
-        registered?;
-        return Ok(PatchOutcome::Patched);
-    }
-    if created {
-        payload::clean(root).context("注册失败且暂存文件未清理，请再次还原")?;
-    }
-    registered?;
-    bail!("Windows 未返回已注册的 MiDropExt 包")
+        .context("无法复查扩展包，请先查看状态再重试")?
+        .context("Windows 未返回已注册的 MiDropExt 包")?;
+    ensure!(
+        same(&current) && current.healthy,
+        "注册结果不匹配，请先检查状态"
+    );
+    Ok(PatchOutcome::Patched)
 }
 
 pub fn apply() -> Result<PatchOutcome> {
@@ -199,7 +196,7 @@ pub fn apply() -> Result<PatchOutcome> {
         lock::exclusive(LOCK, || {
             let root = root()?;
             let status = inspect(host, &root)?;
-            install(host, &root, &status, EMBEDDED)
+            install(host, &status, EMBEDDED)
         })
     })
 }

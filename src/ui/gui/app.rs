@@ -6,6 +6,10 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[path = "../confirmation.rs"]
+mod confirmation;
+use confirmation::Confirmation;
+
 slint::include_modules!();
 
 #[cfg(not(windows))]
@@ -71,6 +75,7 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_continuity_available(features.continuity);
     app.set_control_center_supported(features.control_center);
     app.set_midrop_visible(features.midrop != ops::MiDropSupport::Hidden);
+    app.set_midrop_trust_enabled(features.midrop == ops::MiDropSupport::NeedsCertificate);
     app.set_midrop_apply_enabled(features.midrop == ops::MiDropSupport::Available);
     app.set_midrop_revert_enabled(features.midrop == ops::MiDropSupport::Restore);
     app.set_midrop_hint(app.invoke_tr(features.midrop.hint_key().into()));
@@ -315,6 +320,35 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
     });
 
     let pending = Rc::new(std::cell::Cell::new(None));
+    app.on_request_midrop_trust({
+        let app_weak = app_weak.clone();
+        let pending = Rc::clone(&pending);
+        move || {
+            let app = app_weak.unwrap();
+            if app.get_busy() || app.get_show_confirm() || !app.get_midrop_trust_enabled() {
+                return;
+            }
+            let label = i18n::tr("op.midrop.trust", lang);
+            match ops::prepare_midrop_trust() {
+                Ok(Some(plan)) => {
+                    let plan = Confirmation::Trust(plan);
+                    app.set_confirm_desc(plan.description(lang).into());
+                    app.set_confirm_trust(true);
+                    pending.set(Some(plan));
+                    app.set_show_confirm(true);
+                }
+                Ok(None) => {
+                    append_log(
+                        &app,
+                        label,
+                        Ok(vec![i18n::tr("midrop.trust.already", lang).into()]),
+                    );
+                    refresh(&app);
+                }
+                Err(error) => append_log(&app, label, Err(error)),
+            }
+        }
+    });
     app.on_request_uninstall({
         let app_weak = app_weak.clone();
         let pending = Rc::clone(&pending);
@@ -325,7 +359,9 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
             }
             match ops::prepare_uninstall_product() {
                 Ok(plan) => {
-                    app.set_confirm_desc(plan.description().into());
+                    let plan = Confirmation::Uninstall(plan);
+                    app.set_confirm_trust(false);
+                    app.set_confirm_desc(plan.description(lang).into());
                     pending.set(Some(plan));
                     app.set_show_confirm(true);
                 }
@@ -334,27 +370,32 @@ fn setup_callbacks(app: &AppWindow, lang: i18n::Lang) {
         }
     });
 
-    app.on_confirm_uninstall({
+    app.on_confirm_operation({
         let app_weak = app_weak.clone();
         let pending = Rc::clone(&pending);
         move || {
             let app = app_weak.unwrap();
+            if !app.get_show_confirm() || app.get_busy() {
+                return;
+            }
             let Some(plan) = pending.take() else { return };
+            let key = match plan {
+                Confirmation::Uninstall(_) => "gui.op.uninstall.product",
+                Confirmation::Trust(_) => "op.midrop.trust",
+            };
             app.set_show_confirm(false);
+            app.set_confirm_trust(false);
             app.set_confirm_desc("".into());
-            run_patch(
-                &app,
-                i18n::tr("gui.op.uninstall.product", lang),
-                move || ops::uninstall_product(plan),
-            );
+            run_patch(&app, i18n::tr(key, lang), move || plan.execute());
         }
     });
 
-    app.on_cancel_uninstall({
+    app.on_cancel_operation({
         let app_weak = app_weak.clone();
         move || {
             let app = app_weak.unwrap();
             pending.set(None);
+            app.set_confirm_trust(false);
             app.set_show_confirm(false);
             app.set_confirm_desc("".into());
         }

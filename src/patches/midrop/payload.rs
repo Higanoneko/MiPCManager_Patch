@@ -1,7 +1,4 @@
-//! 已签名的 MSIX 只需临时落盘。开发注册在独立的用户目录中保留文件，
-//! 还原只清理回执中记录且内容未改变的六个文件，不递归清理目录。
-use super::Distribution;
-use crate::install::write_file_atomic;
+//! 新版只携带完整的签名包。旧开发注册的文件仅用于核对回执和还原。
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -24,34 +21,39 @@ const NAMES: [&str; 6] = [
 
 #[derive(Clone, Copy)]
 pub(super) struct Payload {
-    pub mode: Distribution,
-    pub data: &'static [&'static [u8]],
+    pub msix: &'static [u8],
+    pub der: &'static [u8],
+    pub pair: &'static str,
+    pub expires: &'static str,
+    pub self_signed: bool,
 }
 
-#[cfg(midrop_layout)]
-pub(super) const EMBEDDED: Payload = Payload {
-    mode: Distribution::Development,
-    data: &[
-        include_bytes!(concat!(env!("MIPCM_MIDROP_INPUT"), "/AppxManifest.xml")),
-        include_bytes!(concat!(env!("MIPCM_MIDROP_INPUT"), "/mipcm_midrop.dll")),
-        include_bytes!(concat!(env!("MIPCM_MIDROP_INPUT"), "/MiDropShare.exe")),
-        include_bytes!(concat!(env!("MIPCM_MIDROP_INPUT"), "/MiDrop.ico")),
-        include_bytes!(concat!(env!("MIPCM_MIDROP_INPUT"), "/Logo.png")),
-        include_bytes!(concat!(env!("MIPCM_MIDROP_INPUT"), "/NOTICE.txt")),
-    ],
-};
+impl Payload {
+    /// 避免把传输或存储中损坏的内嵌数据用于证书导入或部署。最终签名由 Windows 验证。
+    pub fn verify(&self) -> Result<()> {
+        let digest = Sha256::new()
+            .chain_update(self.der)
+            .chain_update(self.msix)
+            .finalize();
+        ensure!(
+            format!("{digest:X}") == self.pair,
+            "内嵌证书或扩展包已损坏，请重新下载完整工具"
+        );
+        Ok(())
+    }
+}
 
 #[cfg(midrop_signed)]
-pub(super) const EMBEDDED: Payload = Payload {
-    mode: Distribution::Signed,
-    data: &[include_bytes!(env!("MIPCM_MIDROP_INPUT"))],
-};
+pub(super) const EMBEDDED: Option<Payload> = Some(Payload {
+    msix: include_bytes!(concat!(env!("OUT_DIR"), "/MiDropExt.msix")),
+    der: include_bytes!(concat!(env!("OUT_DIR"), "/MiDropExt.cer")),
+    pair: env!("MIPCM_MIDROP_PAIR"),
+    expires: env!("MIPCM_MIDROP_EXPIRES"),
+    self_signed: cfg!(midrop_self_signed),
+});
 
-#[cfg(not(any(midrop_layout, midrop_signed)))]
-pub(super) const EMBEDDED: Payload = Payload {
-    mode: Distribution::Missing,
-    data: &[],
-};
+#[cfg(not(midrop_signed))]
+pub(super) const EMBEDDED: Option<Payload> = None;
 
 fn regular(path: &Path, directory: bool) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
@@ -68,13 +70,6 @@ fn regular(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
-fn receipt(bytes: &[&[u8]]) -> String {
-    bytes
-        .iter()
-        .map(|data| format!("{:x}\n", Sha256::digest(data)))
-        .collect()
-}
-
 pub(super) fn pending(root: &Path) -> Result<bool> {
     if !root.try_exists()? {
         return Ok(false);
@@ -84,7 +79,7 @@ pub(super) fn pending(root: &Path) -> Result<bool> {
 }
 
 /// 对照安装时记录的摘要，允许用户升级补丁工具后清理前一版。不接受外部文件名。
-fn check(root: &Path, allow_missing: bool) -> Result<(String, Vec<PathBuf>)> {
+fn checked_files(root: &Path) -> Result<Vec<PathBuf>> {
     regular(root, true)?;
     let record = root.join(RECEIPT);
     regular(&record, false)?;
@@ -96,7 +91,7 @@ fn check(root: &Path, allow_missing: bool) -> Result<(String, Vec<PathBuf>)> {
     let mut files = Vec::new();
     for (name, hash) in NAMES.iter().zip(expected.lines()) {
         let path = root.join(name);
-        if allow_missing && !path.try_exists()? {
+        if !path.try_exists()? {
             continue;
         }
         regular(&path, false)?;
@@ -107,44 +102,14 @@ fn check(root: &Path, allow_missing: bool) -> Result<(String, Vec<PathBuf>)> {
         );
         files.push(path);
     }
-    Ok((expected, files))
-}
-
-pub(super) fn matches(root: &Path, payload: Payload) -> Result<bool> {
-    let (hashes, _) = check(root, false)?;
-    Ok(hashes == receipt(payload.data))
-}
-
-pub(super) fn stage(root: &Path, payload: Payload) -> Result<bool> {
-    ensure!(
-        payload.mode == Distribution::Development && payload.data.len() == NAMES.len(),
-        "缺少完整的 MiDropExt 文件"
-    );
-    if root.try_exists()? {
-        ensure!(
-            matches(root, payload)?,
-            "已有其他版本的开发文件，请先还原 MiDropExt"
-        );
-        return Ok(false);
-    }
-    let parent = root.parent().context("缺少用户目录")?;
-    let tmp = tempfile::Builder::new()
-        .prefix("MiPCM-MiDrop-")
-        .tempdir_in(parent)?;
-    for (name, bytes) in NAMES.iter().zip(payload.data) {
-        write_file_atomic(&tmp.path().join(name), bytes)?;
-    }
-    write_file_atomic(&tmp.path().join(RECEIPT), receipt(payload.data).as_bytes())?;
-    ensure!(matches(tmp.path(), payload)?, "MiDropExt 写入回读校验失败");
-    fs::rename(tmp.path(), root).context("无法发布 MiDropExt 开发目录")?;
-    Ok(true)
+    Ok(files)
 }
 
 pub(super) fn clean(root: &Path) -> Result<bool> {
     if !pending(root)? {
         return Ok(false);
     }
-    let (_, files) = check(root, true)?;
+    let files = checked_files(root)?;
     for path in files {
         fs::remove_file(&path)
             .with_context(|| format!("请关闭相关窗口再执行还原，以清理 {}", path.display()))?;

@@ -12,3 +12,8 @@
 # For Personally Using Dev Docs
 /devdocs
 
+# 本地签名私钥
+*.pfx
+*.p12
+*.dpapi
+

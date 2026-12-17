@@ -58,9 +58,10 @@ fn main() {
 
 // MiDropShare 依赖不含前端的本库。先单独编译它，再把 SDK 校验过的产物嵌入两个前端。
 fn configure_midrop() {
-    println!("cargo:rustc-check-cfg=cfg(midrop_layout)");
+    use sha2::{Digest, Sha256};
+
     println!("cargo:rustc-check-cfg=cfg(midrop_signed)");
-    println!("cargo:rustc-check-cfg=cfg(midrop_local_certificate)");
+    println!("cargo:rustc-check-cfg=cfg(midrop_self_signed)");
     println!("cargo:rerun-if-env-changed=MIPCM_MIDROP_PAYLOAD");
     println!("cargo:rerun-if-env-changed=MIPCM_MIDROP_LOCAL_CERTIFICATE");
     if !cfg!(any(feature = "cli", feature = "gui")) {
@@ -70,36 +71,64 @@ fn configure_midrop() {
         return;
     };
     let path = std::path::absolute(value).expect("MiDropExt 路径无效");
-    let mode = if path.is_dir() {
-        assert_eq!(
-            std::fs::read(path.join("AppxManifest.xml")).unwrap(),
-            include_bytes!("midrop/AppxManifest.xml").as_slice(),
-            "请重新执行 midrop/Build.ps1"
-        );
-        "midrop_layout"
-    } else {
-        assert!(
-            path.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("msix"))
-        );
-        if let Some(value) = std::env::var_os("MIPCM_MIDROP_LOCAL_CERTIFICATE") {
-            let cert = std::path::absolute(value).expect("MiDropExt 公钥证书路径无效");
-            assert!(
-                cert.is_file()
-                    && cert
-                        .extension()
-                        .is_some_and(|v| v.eq_ignore_ascii_case("cer")),
-                "只接受本次签名生成的 .cer 公钥证书"
-            );
-            println!("cargo:rerun-if-changed={}", cert.display());
-            println!("cargo:rustc-env=MIPCM_MIDROP_DER={}", cert.display());
-            println!("cargo:rustc-cfg=midrop_local_certificate");
-        }
-        "midrop_signed"
-    };
+    assert!(
+        path.is_file()
+            && path
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("msix")),
+        "只允许内嵌已签名的 MiDropExt.msix，不支持开发目录"
+    );
     println!("cargo:rerun-if-changed={}", path.display());
-    println!("cargo:rustc-env=MIPCM_MIDROP_INPUT={}", path.display());
-    println!("cargo:rustc-cfg={mode}");
+    println!("cargo:rerun-if-changed=midrop/AppxManifest.xml");
+    println!("cargo:rerun-if-changed=midrop/Verify.ps1");
+
+    // 校验和编译使用同一份快照。只从签名中提取公开 DER，避免嵌入任意外部证书。
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let snapshot = out.join("MiDropExt.msix");
+    std::fs::copy(&path, &snapshot).expect("无法读取扩展包");
+    let mut verify = std::process::Command::new("pwsh.exe");
+    verify
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            "midrop/Verify.ps1",
+            "-PackagePath",
+        ])
+        .arg(&snapshot)
+        .arg("-CertificateOutput")
+        .arg(out.join("MiDropExt.cer"));
+    if let Some(value) = std::env::var_os("MIPCM_MIDROP_LOCAL_CERTIFICATE") {
+        let cert = std::path::absolute(value).expect("MiDropExt 公钥证书路径无效");
+        assert!(
+            cert.is_file()
+                && cert
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("cer")),
+            "需要匹配的 .cer 公钥证书"
+        );
+        println!("cargo:rerun-if-changed={}", cert.display());
+        verify.arg("-ExpectedCertificate").arg(cert);
+    }
+    let result = verify.output().expect("校验 MiDropExt 需要 PowerShell 7");
+    assert!(
+        result.status.success(),
+        "MiDropExt 校验失败：{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let metadata = String::from_utf8(result.stdout).unwrap();
+    let (kind, expires) = metadata.trim().split_once(' ').expect("未读取到签名信息");
+    assert!(
+        matches!(kind, "self" | "public") && expires.len() == 19 && !expires.contains(['\r', '\n'])
+    );
+    if kind == "self" {
+        println!("cargo:rustc-cfg=midrop_self_signed");
+    }
+    let pair = Sha256::new()
+        .chain_update(std::fs::read(out.join("MiDropExt.cer")).unwrap())
+        .chain_update(std::fs::read(snapshot).unwrap())
+        .finalize();
+    println!("cargo:rustc-env=MIPCM_MIDROP_PAIR={pair:X}");
+    println!("cargo:rustc-env=MIPCM_MIDROP_EXPIRES={expires}");
+    println!("cargo:rustc-cfg=midrop_signed");
 }

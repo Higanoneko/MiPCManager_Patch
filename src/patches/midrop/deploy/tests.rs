@@ -6,13 +6,12 @@ use std::{
     fs,
 };
 
-const DEV: Payload = Payload {
-    mode: Distribution::Development,
-    data: &[b"manifest", b"dll", b"exe", b"icon", b"logo", b"notice"],
-};
 const SIGNED: Payload = Payload {
-    mode: Distribution::Signed,
-    data: &[b"signed msix"],
+    msix: b"signed msix",
+    der: b"test signer",
+    pair: "6F93D197FAEB6D751A9B92C0CAC187329E5F17D007CAC5E7081165B739C044C6",
+    expires: "2099-01-01",
+    self_signed: true,
 };
 
 #[derive(Default)]
@@ -20,6 +19,8 @@ struct Fake {
     installed: RefCell<Option<Package>>,
     calls: Cell<usize>,
     fail_install: Cell<bool>,
+    revoked: Cell<bool>,
+    last_file: RefCell<PathBuf>,
     stuck: Cell<bool>,
 }
 
@@ -27,17 +28,20 @@ impl Host for Fake {
     fn package(&self) -> Result<Option<Package>> {
         Ok(self.installed.borrow().clone())
     }
-    fn install(&self, path: &Path, development: bool) -> Result<()> {
+    fn trusted(&self, payload: Payload) -> Result<bool> {
+        Ok(!self.revoked.get() && payload.der == SIGNED.der)
+    }
+    fn install(&self, path: &Path) -> Result<()> {
+        self.last_file.replace(path.into());
+        assert_eq!(fs::read(path)?, SIGNED.msix);
         self.calls.set(self.calls.get() + 1);
         if self.fail_install.get() {
             bail!("mock failure");
         }
-        let payload = if development { DEV } else { SIGNED };
-        assert_eq!(fs::read(path)?, payload.data[0]);
         self.installed.replace(Some(Package {
             full_name: "owned package".into(),
             version: VERSION.into(),
-            development,
+            development: false,
             healthy: true,
             path: path.parent().unwrap().into(),
         }));
@@ -59,9 +63,12 @@ fn ready() -> Status {
         healthy: true,
         legacy: false,
         supported: true,
-        developer_mode: true,
-        distribution: Distribution::Development,
-        local_certificate: None,
+        certificate: Some(Certificate {
+            sha256: "ABCD".into(),
+            trust: Trust::Trusted,
+            self_signed: true,
+            expires: SIGNED.expires,
+        }),
         pending_cleanup: false,
         client: Some(super::super::Client {
             launcher: "fixture".into(),
@@ -72,37 +79,43 @@ fn ready() -> Status {
 }
 
 #[test]
-fn development_registration_is_idempotent_and_removal_only_cleans_our_files() -> Result<()> {
+fn signed_package_is_transient_and_registration_is_idempotent() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().join("Mi Drop #中文");
     let host = Fake::default();
-    assert_eq!(install(&host, &root, &ready(), DEV)?, PatchOutcome::Patched);
     assert_eq!(
-        install(&host, &root, &ready(), DEV)?,
+        install(&host, &ready(), Some(SIGNED))?,
+        PatchOutcome::Patched
+    );
+    assert!(!host.last_file.borrow().exists());
+    assert_eq!(
+        install(&host, &ready(), Some(SIGNED))?,
         PatchOutcome::AlreadyPatched
     );
     assert_eq!(host.calls.get(), 1);
-    let extra = root.join("external");
-    fs::write(&extra, b"preserve")?;
-    host.stuck.set(true);
-    assert!(remove(&host, &root).is_err());
-    assert!(payload::matches(&root, DEV)?);
-    host.stuck.set(false);
-    assert!(remove(&host, &root)?);
-    assert!(!remove(&host, &root)?);
-    assert_eq!(fs::read(extra)?, b"preserve");
-    assert!(!root.join(MANIFEST).exists());
+    assert!(remove(&host, dir.path())?);
+    assert!(!remove(&host, dir.path())?);
+    host.fail_install.set(true);
+    assert!(install(&host, &ready(), Some(SIGNED)).is_err());
+    assert!(!host.last_file.borrow().exists());
     Ok(())
 }
 
 #[test]
-fn disabled_development_mode_legacy_or_missing_client_do_not_stage_any_files() -> Result<()> {
-    let parent = tempfile::tempdir()?;
-    let root = parent.path().join("absent");
+fn developer_mode_must_not_bypass_trust() {
+    let host = Fake::default();
+    let mut status = ready();
+    status.certificate.as_mut().unwrap().trust = Trust::NeedsConsent;
+    let error = install(&host, &status, Some(SIGNED)).unwrap_err();
+    assert!(error.to_string().contains("ABCD"));
+    assert_eq!(host.calls.get(), 0);
+}
+
+#[test]
+fn signed_payload_without_a_pinned_certificate_cannot_be_deployed() {
     let host = Fake::default();
     for status in [
         Status {
-            developer_mode: false,
+            certificate: None,
             ..ready()
         },
         Status {
@@ -114,88 +127,76 @@ fn disabled_development_mode_legacy_or_missing_client_do_not_stage_any_files() -
             ..ready()
         },
         Status {
-            distribution: Distribution::Missing,
-            ..ready()
-        },
-        Status {
             supported: false,
             ..ready()
         },
     ] {
-        assert!(install(&host, &root, &status, DEV).is_err());
-        assert!(!root.exists());
+        assert!(install(&host, &status, Some(SIGNED)).is_err());
     }
+    let mut blocked = ready();
+    blocked.certificate.as_mut().unwrap().trust = Trust::Blocked("expired".into());
+    assert!(install(&host, &blocked, Some(SIGNED)).is_err());
+    assert!(install(&host, &ready(), None).is_err());
     assert_eq!(host.calls.get(), 0);
-    let status = Status {
-        developer_mode: false,
-        distribution: Distribution::Signed,
-        ..ready()
-    };
-    install(&host, &root, &status, SIGNED)?;
-    assert!(!host.package()?.unwrap().path.exists());
-    assert!(!root.exists());
-    assert!(remove(&host, &root)?);
-    Ok(())
 }
 
 #[test]
-fn self_signed_release_needs_its_exact_certificate_even_with_developer_mode() -> Result<()> {
-    use super::super::LocalCertificate;
-    let dir = tempfile::tempdir()?;
-    let root = dir.path().join("MiDropExt");
+fn changed_package_cannot_be_staged_even_if_the_original_certificate_is_trusted() {
     let host = Fake::default();
-    let mut status = Status {
-        distribution: Distribution::Signed,
-        local_certificate: Some(LocalCertificate {
-            sha256: "ABCD".into(),
-            trusted: false,
-        }),
-        ..ready()
+    let changed = Payload {
+        msix: b"modified msix",
+        ..SIGNED
     };
-    let error = install(&host, &root, &status, SIGNED).unwrap_err();
-    assert!(error.to_string().contains("ABCD"));
+    assert!(install(&host, &ready(), Some(changed)).is_err());
+    assert!(host.last_file.borrow().as_os_str().is_empty());
+}
+
+#[test]
+fn stale_trust_or_different_signer_cannot_release_a_package() {
+    let host = Fake::default();
+    let other = Payload {
+        der: b"other signer",
+        ..SIGNED
+    };
+    assert!(install(&host, &ready(), Some(other)).is_err());
+    host.revoked.set(true);
+    assert!(install(&host, &ready(), Some(SIGNED)).is_err());
     assert_eq!(host.calls.get(), 0);
-    assert!(!root.exists());
-    status.developer_mode = false;
-    status.local_certificate.as_mut().unwrap().trusted = true;
-    assert_eq!(
-        install(&host, &root, &status, SIGNED)?,
-        PatchOutcome::Patched
-    );
-    assert!(!root.exists());
-    assert!(remove(&host, &root)?);
-    Ok(())
 }
 
 #[test]
-fn failed_registration_rolls_back_new_files_but_keeps_prior_or_external_content() -> Result<()> {
-    let parent = tempfile::tempdir()?;
-    let root = parent.path().join("layout");
-    let host = Fake::default();
-    host.fail_install.set(true);
-    assert!(install(&host, &root, &ready(), DEV).is_err());
-    assert!(!root.exists());
-    payload::stage(&root, DEV)?;
-    assert!(install(&host, &root, &ready(), DEV).is_err());
-    assert!(payload::matches(&root, DEV)?);
-    fs::write(root.join("MiDropShare.exe"), b"external")?;
-    assert!(remove(&host, &root).is_err());
-    assert_eq!(fs::read(root.join(MANIFEST))?, b"manifest");
-    assert_eq!(fs::read(root.join("MiDropShare.exe"))?, b"external");
-    assert!(install(&host, &root, &ready(), DEV).is_err());
-    assert_eq!(host.calls.get(), 2);
-    Ok(())
-}
-
-#[test]
-fn unrelated_install_location_is_never_adopted_or_removed() -> Result<()> {
+fn legacy_development_registration_can_only_be_restored_in_its_own_directory() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    let root = dir.path().join("Mi Drop #中文");
+    fs::create_dir(&root)?;
+    let hash = format!("{:x}\n", Sha256::digest(b"original"));
+    fs::write(root.join("MiPCM.sha256"), hash.repeat(6))?;
+    fs::write(root.join(MANIFEST), b"original")?;
+    fs::write(root.join("MiDropShare.exe"), b"changed")?;
+    fs::write(root.join("external"), b"preserve")?;
     let host = Fake::default();
-    install(&host, &dir.path().join("other"), &ready(), DEV)?;
-    let root = dir.path().join("expected");
-    assert!(install(&host, &root, &ready(), DEV).is_err());
+    host.installed.replace(Some(Package {
+        full_name: "owned package".into(),
+        version: VERSION.into(),
+        development: true,
+        healthy: true,
+        path: root.clone(),
+    }));
+    assert!(install(&host, &ready(), Some(SIGNED)).is_err());
+    assert!(remove(&host, dir.path()).is_err());
+    assert_eq!(host.calls.get(), 0);
+    host.stuck.set(true);
     assert!(remove(&host, &root).is_err());
-    assert_eq!(host.calls.get(), 1);
+    assert!(root.join(MANIFEST).exists());
+    host.stuck.set(false);
+    assert!(remove(&host, &root).is_err());
+    assert!(root.join(MANIFEST).exists());
+    assert_eq!(fs::read(root.join("MiDropShare.exe"))?, b"changed");
+    fs::write(root.join("MiDropShare.exe"), b"original")?;
+    assert!(remove(&host, &root)?);
+    assert!(!root.join(MANIFEST).exists());
+    assert_eq!(fs::read(root.join("external"))?, b"preserve");
+    assert!(!remove(&host, &root)?);
     Ok(())
 }
 
@@ -218,15 +219,4 @@ fn sdk_manifest_binds_our_identity_and_never_reuses_the_legacy_class() {
             .to_ascii_lowercase()
             .contains(super::super::Client::COMMAND.trim_matches(['{', '}']))
     );
-    #[cfg(midrop_layout)]
-    {
-        let stage = tempfile::tempdir().unwrap();
-        let root = stage.path().join("emb");
-        payload::stage(&root, EMBEDDED).unwrap();
-        assert_eq!(fs::read(root.join(MANIFEST)).unwrap(), manifest.as_bytes());
-        for file in ["MiDropShare.exe", "mipcm_midrop.dll"] {
-            assert!(fs::read(root.join(file)).unwrap().starts_with(b"MZ"));
-        }
-        assert!(payload::clean(&root).unwrap());
-    }
 }

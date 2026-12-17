@@ -19,6 +19,7 @@ use mipcmanager_patch::{
 };
 
 use super::{theme, widgets};
+use crate::ui::confirmation::Confirmation;
 
 struct RunningOperation {
     label: String,
@@ -140,6 +141,9 @@ impl PatchRow {
             PatchRow::Midrop(support) => {
                 let mut buttons = vec![i18n::tr("btn.status", lang).to_owned()];
                 match support {
+                    ops::MiDropSupport::NeedsCertificate => {
+                        buttons.push(i18n::tr("btn.midrop.trust", lang).to_owned())
+                    }
                     ops::MiDropSupport::Available => {
                         buttons.push(i18n::tr("btn.apply", lang).to_owned())
                     }
@@ -168,6 +172,20 @@ impl PatchRow {
         match (self, idx) {
             (PatchRow::Midrop(_), 0) => {
                 app.start_operation(i18n::tr("patch.midrop", lang).into(), ops::midrop_status)
+            }
+            (PatchRow::Midrop(ops::MiDropSupport::NeedsCertificate), 1) => {
+                match ops::prepare_midrop_trust() {
+                    Ok(Some(plan)) => {
+                        app.confirmation_visible = false;
+                        app.confirm_mode = Some(Confirmation::Trust(plan));
+                    }
+                    Ok(None) => {
+                        app.log.push(i18n::tr("midrop.trust.already", lang).into());
+                        app.refresh_status();
+                    }
+                    Err(error) => app.log.push(format!("✗ {error:#}")),
+                }
+                app.log_offset = 0;
             }
             (PatchRow::Midrop(ops::MiDropSupport::Available), 1) => {
                 app.start_operation(i18n::tr("op.midrop.apply", lang).into(), ops::apply_midrop)
@@ -308,7 +326,7 @@ pub struct App {
     custom_device_model: Option<String>,
 
     input_mode: Option<InputMode>,
-    confirm_mode: Option<ops::UninstallPlan>,
+    confirm_mode: Option<Confirmation>,
     confirmation_visible: bool,
 
     load_status: fn() -> ops::InstallationStatus,
@@ -467,8 +485,11 @@ impl App {
         match code {
             KeyCode::Char('y') | KeyCode::Char('Y') if self.confirmation_visible => {
                 if let Some(plan) = self.confirm_mode.take() {
-                    let label = i18n::tr("tui.op.uninstall.product", self.lang).to_owned();
-                    self.start_operation(label, move || ops::uninstall_product(plan));
+                    let key = match plan {
+                        Confirmation::Uninstall(_) => "tui.op.uninstall.product",
+                        Confirmation::Trust(_) => "op.midrop.trust",
+                    };
+                    self.start_operation(i18n::tr(key, self.lang).into(), move || plan.execute());
                 }
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -549,7 +570,7 @@ impl App {
                 UninstallRow::Product => match ops::prepare_uninstall_product() {
                     Ok(plan) => {
                         self.confirmation_visible = false;
-                        self.confirm_mode = Some(plan);
+                        self.confirm_mode = Some(Confirmation::Uninstall(plan));
                     }
                     Err(e) => {
                         self.log.push(
@@ -745,7 +766,7 @@ impl App {
                 f,
                 area,
                 i18n::tr("tui.overlay.confirm", self.lang),
-                &confirm.description(),
+                &confirm.description(self.lang),
                 i18n::tr("tui.overlay.confirm.yn", self.lang),
                 i18n::tr("tui.overlay.resize", self.lang),
             );
@@ -1048,7 +1069,7 @@ mod tests {
             Available,
             Restore,
             Legacy,
-            NeedsDeveloperMode,
+            InvalidCertificate,
             NeedsCertificate,
             MissingPayload,
         ] {
@@ -1064,11 +1085,44 @@ mod tests {
                 labels.get(1).map(String::as_str),
                 match support {
                     Available => Some("应用"),
+                    NeedsCertificate => Some("安装证书"),
                     Restore => Some("还原"),
                     _ => None,
                 }
             );
         }
+    }
+
+    #[test]
+    #[cfg(midrop_self_signed)]
+    fn trusting_a_signer_requires_a_visible_prompt_and_an_explicit_y() {
+        if ops::prepare_midrop_trust().unwrap().is_none() {
+            return; // Already trusted on this machine, never change it during tests.
+        }
+        let mut app = App::new(Lang::Zh, || ops::InstallationStatus {
+            features: ops::Features {
+                midrop: ops::MiDropSupport::NeedsCertificate,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Right);
+        app.handle_key(KeyCode::Enter);
+        assert!(matches!(app.confirm_mode, Some(Confirmation::Trust(_))));
+        let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        assert!(!app.confirmation_visible);
+        app.handle_key(KeyCode::Char('y'));
+        assert!(app.confirm_mode.is_some() && app.operation.is_none());
+        let mut terminal = Terminal::new(TestBackend::new(110, 32)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        assert!(app.confirmation_visible);
+        assert!(screen_text(&terminal).contains("SHA-256"));
+        app.handle_key(KeyCode::Enter);
+        assert!(app.confirm_mode.is_some() && app.operation.is_none());
+        app.handle_key(KeyCode::Esc);
+        assert!(app.confirm_mode.is_none() && app.operation.is_none());
     }
 
     #[test]

@@ -89,7 +89,9 @@ enum Command {
 enum MidropAction {
     /// 只读检查新旧扩展、当前用户的包注册及可用客户端
     Status,
-    /// 为当前用户添加小米互传入口，不自动修改开发者模式或证书
+    /// 核对指纹并交互确认后，将内嵌公钥证书加入本地计算机的「受信任的人」
+    Trust,
+    /// 仅在签名已受信任后为当前用户添加小米互传入口
     Apply,
     /// 仅移除 3.0 注册的扩展，不影响小米原生菜单和旧版扩展
     Revert,
@@ -323,6 +325,7 @@ fn run(cmd: Command, lang: i18n::Lang) -> Result<()> {
         Command::Midrop { action } => {
             print_log(match action {
                 MidropAction::Status => ops::midrop_status()?,
+                MidropAction::Trust => confirm_midrop_trust(lang)?,
                 MidropAction::Apply => ops::apply_midrop()?,
                 MidropAction::Revert => ops::revert_midrop()?,
             });
@@ -467,6 +470,25 @@ fn print_log(lines: Vec<String>) {
     for line in lines {
         println!("{line}");
     }
+}
+
+fn confirm_midrop_trust(lang: i18n::Lang) -> Result<Vec<String>> {
+    use std::io::{IsTerminal, Write};
+    let Some(plan) = ops::prepare_midrop_trust()? else {
+        return Ok(vec![i18n::tr("midrop.trust.already", lang).into()]);
+    };
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        bail!("{}", i18n::tr("midrop.trust.interactive", lang));
+    }
+    println!("{}\n", plan.description(lang));
+    print!("{}", i18n::tr("midrop.trust.prompt", lang));
+    std::io::stdout().flush()?;
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    if !input.trim().eq_ignore_ascii_case("y") {
+        return Ok(vec![i18n::tr("midrop.trust.cancelled", lang).into()]);
+    }
+    ops::trust_midrop_certificate(plan)
 }
 
 // ===================== 安装（交互式选择安装包） =====================
@@ -647,7 +669,7 @@ mod install_routing_tests {
 
     #[test]
     fn midrop_and_legacy_msix_have_separate_commands() {
-        for name in ["status", "apply", "revert"] {
+        for name in ["status", "trust", "apply", "revert"] {
             assert!(matches!(
                 Cli::try_parse_from(["MiPCM_CLI", "midrop", name])
                     .unwrap()
@@ -658,6 +680,9 @@ mod install_routing_tests {
         assert!(
             Cli::try_parse_from(["MiPCM_CLI", "midrop", "apply", "--dll", "other.dll"]).is_err()
         );
+        for arg in ["--yes", "--force", "other.cer"] {
+            assert!(Cli::try_parse_from(["MiPCM_CLI", "midrop", "trust", arg]).is_err());
+        }
         assert!(matches!(
             Cli::try_parse_from(["MiPCM_CLI", "uninstall", "msix"])
                 .unwrap()

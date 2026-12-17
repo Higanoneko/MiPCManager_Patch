@@ -208,7 +208,7 @@ pub fn draw_log(f: &mut Frame, area: Rect, log: &[String], offset: Option<&mut u
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// 不允许在显示不全时确认卸载，尤其是版本目录的后半段。
+/// 必须完整显示目标路径或证书指纹后才能确认。
 pub fn draw_confirm_overlay(
     f: &mut Frame,
     parent: Rect,

@@ -79,6 +79,7 @@ png = "0.18"
 
 [build-dependencies]
 embed-resource = "3.0.12"
+sha2 = "0.10"
 slint-build = { version = "1.18", optional = true }
 
 [profile.release]

@@ -46,14 +46,6 @@ mod backend {
         Ok(Some(winreg::types::FromRegValue::from_reg_value(&raw)?))
     }
 
-    pub(super) fn machine_dword(key: &str, name: &str) -> Result<Option<u32>> {
-        let Some(key) = optional(root(Hive::Machine).open_subkey_with_flags(key, KEY_QUERY_VALUE))?
-        else {
-            return Ok(None);
-        };
-        optional(key.get_value(name))
-    }
-
     pub(super) fn write(hive: Hive, key: &str, name: &str, value: Option<&str>) -> Result<()> {
         if let Some(value) = value {
             let (key, _) = root(hive).create_subkey_with_flags(key, KEY_SET_VALUE)?;
@@ -78,18 +70,6 @@ mod backend {
 
 pub(crate) fn machine_string(key: &str, name: &str) -> Result<Option<String>> {
     backend::read(Hive::Machine, key, name)
-}
-
-#[cfg(all(windows, not(test)))]
-pub(crate) fn machine_dword(key: &str, name: &str) -> Result<Option<u32>> {
-    backend::machine_dword(key, name)
-}
-
-#[cfg(any(not(windows), test))]
-pub(crate) fn machine_dword(key: &str, name: &str) -> Result<Option<u32>> {
-    machine_string(key, name)?
-        .map(|value| Ok(value.parse()?))
-        .transpose()
 }
 
 pub fn set_hkcu_string(key: &str, name: &str, value: &str) -> Result<()> {

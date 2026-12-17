@@ -133,6 +133,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         );
         assert!(app.get_control_center_supported());
         assert!(app.get_midrop_visible() && app.get_midrop_apply_enabled());
+        assert!(!app.get_midrop_trust_enabled());
         assert!(!app.get_midrop_revert_enabled());
         assert!(app.get_continuity_available());
         assert!(app.get_restart_continuity() && app.get_logon_guard());
@@ -152,7 +153,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.set_confirm_desc(format!("将卸载小米电脑管家\n\n版本目录：D:\\{}\\6.0.2.47\n包含主程序、AIService 和 MiService\n将清理相关服务、临时文件和本工具为该安装创建的登录检查。\n\n此操作不可逆！", "Long-folder-name\\".repeat(10)).into());
         app.set_show_confirm(true);
         snapshot(&app, &format!("confirm-{name}"));
-        app.invoke_cancel_uninstall();
+        app.invoke_cancel_operation();
         assert!(!app.get_show_confirm());
         assert!(app.get_confirm_desc().is_empty());
         app.set_restart_continuity(false);
@@ -168,11 +169,12 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         );
         assert!(app.get_legacy_device_restore());
         assert!(app.get_midrop_revert_enabled() && !app.get_midrop_apply_enabled());
+        assert!(!app.get_midrop_trust_enabled());
         assert!(!app.get_restart_continuity() && !app.get_logon_guard());
         snapshot(&app, &format!("restore-{name}"));
         assert!(!app.get_legacy_device_supported());
         features.device = ops::DeviceSupport::Legacy;
-        features.midrop = ops::MiDropSupport::NeedsDeveloperMode;
+        features.midrop = ops::MiDropSupport::InvalidCertificate;
         features.camera = true;
         features.control_center = false;
         show_status(
@@ -205,7 +207,21 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             i18n::tr("patch.midrop.certificate", lang)
         );
         assert!(app.get_midrop_visible() && !app.get_midrop_apply_enabled());
+        assert!(app.get_midrop_trust_enabled());
         snapshot(&app, &format!("certificate-{name}"));
+        #[cfg(midrop_self_signed)]
+        if let Some(plan) = ops::prepare_midrop_trust().unwrap() {
+            app.invoke_request_midrop_trust();
+            assert!(app.get_show_confirm() && app.get_confirm_trust());
+            assert_eq!(app.get_confirm_desc().as_str(), plan.description(lang));
+            assert!(app.get_confirm_desc().contains("SHA-256"));
+            assert!(!app.get_busy());
+            snapshot(&app, &format!("trust-{name}"));
+            app.invoke_cancel_operation();
+            app.invoke_confirm_operation();
+            assert!(!app.get_show_confirm() && !app.get_busy());
+            assert!(app.get_confirm_desc().is_empty());
+        }
         show_status(
             &app,
             ops::InstallationStatus {
@@ -285,8 +301,8 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     }
 
     // 取消或重复发出确认信号时，未持有计划的回调不能启动工作线程。
-    app.invoke_cancel_uninstall();
-    app.invoke_confirm_uninstall();
+    app.invoke_cancel_operation();
+    app.invoke_confirm_operation();
     assert!(!app.get_busy());
     assert!(app.get_log_text().is_empty());
 

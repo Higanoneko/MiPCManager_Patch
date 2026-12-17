@@ -1,18 +1,28 @@
-# Called only by Build.ps1 -SelfSigned. No certificate import or deployment.
-function New-MiDropLocalSignature {
-    param([string]$PackagePath, [string]$CertificatePath, [string]$Publisher, [string]$SignTool)
+# The only persistent signing files are a public DER and a CurrentUser DPAPI blob.
+# No certificate is installed in any Windows certificate store by these functions.
+function New-MiDropSigningIdentity {
+    param([string]$Directory, [string]$Publisher)
 
-    # Only a non-exportable per-build signing key exists. No PFX or store enrollment.
-    $id = 'MiPCM-MiDropExt-' + [Guid]::NewGuid().ToString('N')
-    $params = [Security.Cryptography.CngKeyCreationParameters]::new()
-    $params.Provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
-    $params.KeyUsage = [Security.Cryptography.CngKeyUsages]::Signing
-    $params.ExportPolicy = [Security.Cryptography.CngExportPolicies]::None
-    $params.Parameters.Add([Security.Cryptography.CngProperty]::new('Length', [BitConverter]::GetBytes([int]3072), 0))
-    $cert = $rsa = $null
-    $key = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::Rsa, $id, $params)
+    $certPath = Join-Path $Directory 'MiDropExt.cer'
+    $protectedPath = Join-Path $Directory 'MiDropExt.pfx.dpapi'
+    if ((Test-Path -LiteralPath $certPath) -or (Test-Path -LiteralPath $protectedPath)) {
+        throw 'Signing material already exists. Do not replace an existing signer.'
+    }
+    if (!(Test-Path -LiteralPath $Directory)) {
+        $security = [Security.AccessControl.DirectorySecurity]::new()
+        $security.SetAccessRuleProtection($true, $false)
+        $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $owner, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        [void][IO.FileSystemAclExtensions]::CreateDirectory($security, $Directory)
+    }
+    if ((Get-Item -LiteralPath $Directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'A signing directory must not be a reparse point.'
+    }
+
+    $rsa = [Security.Cryptography.RSACng]::new(4096)
+    $cert = $pfx = $null
     try {
-        $rsa = [Security.Cryptography.RSACng]::new($key)
         $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
             $Publisher, $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
             [Security.Cryptography.RSASignaturePadding]::Pkcs1)
@@ -21,59 +31,62 @@ function New-MiDropLocalSignature {
         $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false, $false, 0, $true))
         $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new('DigitalSignature', $true))
         $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($usages, $false))
-        $now = [DateTimeOffset]::UtcNow
-        $cert = $request.CreateSelfSigned($now.AddMinutes(-10), $now.AddYears(1))
-        [IO.File]::WriteAllBytes($CertificatePath, $cert.RawData)
-        & $SignTool sign /fd SHA256 /f $CertificatePath /csp $params.Provider.Provider /kc $id $PackagePath
-        if ($LASTEXITCODE) {throw 'SignTool could not sign the local MSIX.'}
+        # Last expiry accepted by SignTool 10.0.28000.0. The next second fails its expiry filter.
+        $expiry = [DateTimeOffset]::new(3001, 1, 1, 7, 59, 59, [TimeSpan]::Zero)
+        $cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-10), $expiry)
+        $pfx = $cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, [string]::Empty)
+        $protected = [Security.Cryptography.ProtectedData]::Protect($pfx, $null, 'CurrentUser')
+        foreach ($file in @($protectedPath, $certPath)) {
+            $bytes = if ($file -eq $protectedPath) { $protected } else { $cert.RawData }
+            $stream = [IO.File]::Open($file, 'CreateNew', 'Write', 'None')
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        }
     } finally {
-        if ($cert) {$cert.Dispose()}
-        if ($rsa) {$rsa.Dispose()}
-        try { $key.Delete() } finally { $key.Dispose() }
+        if ($pfx) { [Array]::Clear($pfx, 0, $pfx.Length) }
+        if ($cert) { $cert.Dispose() }
+        $rsa.Dispose()
     }
-    if ([Security.Cryptography.CngKey]::Exists($id, $params.Provider)) {throw 'Temporary signing key still exists.'}
 }
 
-function Confirm-MiDropLocalPackage {
-    param([string]$PackagePath, [string]$CertificatePath, [Collections.IDictionary]$Inputs)
+function Set-MiDropLocalSignature {
+    param([string]$PackagePath, [string]$Directory, [string]$Publisher, [string]$SignTool)
 
-    # A local signer is not trusted on the build machine. Check the newly created
-    # signature and the exact input bytes separately. Windows enforces trust on install.
-    $zip = [IO.Compression.ZipFile]::OpenRead($PackagePath)
+    $certPath = Join-Path $Directory 'MiDropExt.cer'
+    $protectedPath = Join-Path $Directory 'MiDropExt.pfx.dpapi'
+    foreach ($file in @($Directory, $protectedPath, $certPath)) {
+        if (!(Test-Path -LiteralPath $file)) {
+            throw 'Signing files missing. Restore the original pair. For a new identity, use -InitializeSigning once.'
+        }
+        if ((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Signing material must not be a reparse point.'
+        }
+    }
+    # UserKeySet creates a temporary, non-exportable key container for SignTool.
+    # Disposing the certificate removes it. The PFX never goes on disk or on a command line.
+    $pfx = $cert = $rsa = $null
     try {
-        $names = @($Inputs.Keys) + @('AppxBlockMap.xml','[Content_Types].xml','AppxSignature.p7x','AppxMetadata/CodeIntegrity.cat')
-        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($entry in $zip.Entries) {
-            if (!$seen.Add($entry.FullName) -or $entry.FullName -cnotin $names) {
-                throw "Unexpected signed package entry: $($entry.FullName)"
-            }
+        $pfx = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($protectedPath), $null, 'CurrentUser')
+        $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $pfx, [string]::Empty, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
+        if ($cert.Subject -cne $Publisher -or !$cert.HasPrivateKey -or
+            $cert.NotBefore -gt [DateTime]::Now -or $cert.NotAfter -le [DateTime]::Now -or
+            [Convert]::ToBase64String($cert.RawData) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($certPath))) {
+            throw 'Invalid local signing identity. Check the publisher, validity and original certificate pair.'
         }
-        foreach ($name in $Inputs.Keys) {
-            $stream = $zip.GetEntry($name).Open()
-            try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
-            finally { $stream.Dispose() }
-            if ($actual -ne (Get-FileHash -LiteralPath $Inputs[$name] -Algorithm SHA256).Hash) {
-                throw "Signed package payload mismatch: $name"
-            }
+        $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+        $provider = $rsa.Key.Provider
+        $id = $rsa.Key.KeyName
+        if (!$id -or $provider -ne [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider) {
+            throw 'A Microsoft Software KSP signing key is required.'
         }
-        $stream = $zip.GetEntry('AppxSignature.p7x').Open()
-        $memory = [IO.MemoryStream]::new()
-        try { $stream.CopyTo($memory); $bytes = $memory.ToArray() }
-        finally { $stream.Dispose(); $memory.Dispose() }
-        if ([Text.Encoding]::ASCII.GetString($bytes, 0, 4) -cne 'PKCX') { throw 'Invalid MSIX signature header.' }
-        $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
-        $cms.Decode([byte[]]$bytes[4..($bytes.Length - 1)])
-        $cms.CheckSignature($true)
-        $expected = [Convert]::ToBase64String([IO.File]::ReadAllBytes($CertificatePath))
-        if ($cms.SignerInfos.Count -ne 1 -or
-            $cms.SignerInfos[0].DigestAlgorithm.Value -ne '2.16.840.1.101.3.4.2.1' -or
-            [Convert]::ToBase64String($cms.SignerInfos[0].Certificate.RawData) -cne $expected) {
-            throw 'The signed MSIX and the supplied public certificate do not match.'
-        }
-        Write-Host "Verified package signature and $($Inputs.Count) payload files."
-        Write-Host "Public certificate SHA-256: $((Get-FileHash -LiteralPath $CertificatePath).Hash)"
-        Write-Host "Public certificate expires (UTC): $($cms.SignerInfos[0].Certificate.NotAfter.ToUniversalTime().ToString('u'))"
-    } finally { $zip.Dispose() }
+        & $SignTool sign /fd SHA256 /f $certPath /csp $provider.Provider /kc $id $PackagePath
+        if ($LASTEXITCODE) { throw 'SignTool could not sign the local MSIX.' }
+    } finally {
+        if ($rsa) { $rsa.Dispose() }
+        if ($cert) { $cert.Dispose() }
+        if ($pfx) { [Array]::Clear($pfx, 0, $pfx.Length) }
+    }
+    if ([Security.Cryptography.CngKey]::Exists($id, $provider)) { throw 'Temporary signing key still exists.' }
 }
 
 function Write-MiDropArchive {

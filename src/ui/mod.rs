@@ -4,4 +4,6 @@
 //! - `gui/app.rs` — Slint 声明式 GUI 二进制入口（`MiPCM_GUI`）
 
 #[cfg(feature = "cli")]
+mod confirmation;
+#[cfg(feature = "cli")]
 pub mod tui;

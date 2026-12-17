@@ -11,5 +11,7 @@ pub mod registry;
 
 #[cfg(windows)]
 pub(crate) mod appx;
+#[cfg(windows)]
+pub(crate) mod certificate;
 pub(crate) mod lock;
 pub(crate) mod service;

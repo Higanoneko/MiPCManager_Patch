@@ -1,17 +1,17 @@
-//! 三端共用的 MiDropExt 操作。仅修改当前用户包注册，不结束资源管理器。
+//! 三端共用的 MiDropExt 操作。按用户部署扩展。整机证书信任需要独立确认。
 use super::{PatchOp, run_patch};
 use crate::patches::{
     PatchOutcome,
-    midrop::{self, Distribution, Status},
+    midrop::{self, Status, Trust},
 };
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MiDropSupport {
     #[default]
     Hidden,
     Available,
-    NeedsDeveloperMode,
+    InvalidCertificate,
     NeedsCertificate,
     Legacy,
     MissingPayload,
@@ -23,7 +23,7 @@ impl MiDropSupport {
         match self {
             Self::Legacy => "patch.midrop.legacy",
             Self::MissingPayload => "patch.midrop.missing",
-            Self::NeedsDeveloperMode => "patch.midrop.dev",
+            Self::InvalidCertificate => "patch.midrop.invalid",
             Self::NeedsCertificate => "patch.midrop.certificate",
             Self::Restore => "patch.midrop.restore",
             Self::Hidden | Self::Available => "patch.midrop.desc",
@@ -39,20 +39,11 @@ pub(super) fn availability(status: &Status) -> MiDropSupport {
     } else if status.legacy {
         MiDropSupport::Legacy
     } else {
-        match status.distribution {
-            Distribution::Missing => MiDropSupport::MissingPayload,
-            Distribution::Development if !status.developer_mode => {
-                MiDropSupport::NeedsDeveloperMode
-            }
-            Distribution::Signed
-                if status
-                    .local_certificate
-                    .as_ref()
-                    .is_some_and(|c| !c.trusted) =>
-            {
-                MiDropSupport::NeedsCertificate
-            }
-            _ => MiDropSupport::Available,
+        match status.certificate.as_ref().map(|cert| &cert.trust) {
+            None => MiDropSupport::MissingPayload,
+            Some(Trust::NeedsConsent) => MiDropSupport::NeedsCertificate,
+            Some(Trust::Blocked(_)) => MiDropSupport::InvalidCertificate,
+            Some(Trust::Trusted) => MiDropSupport::Available,
         }
     }
 }
@@ -65,8 +56,8 @@ fn summary(status: &Status) -> String {
         MiDropSupport::Legacy => "已安装旧版，请先在卸载区单独移除",
         MiDropSupport::Available => "未应用",
         MiDropSupport::MissingPayload => "当前构建未内嵌扩展",
-        MiDropSupport::NeedsDeveloperMode => "开发包需开启开发者模式或使用签名版",
-        MiDropSupport::NeedsCertificate => "本机尚未信任随包证书，请查看状态并核对指纹",
+        MiDropSupport::InvalidCertificate => "签名证书验证失败，请查看状态",
+        MiDropSupport::NeedsCertificate => "需核对指纹并安装内嵌证书",
         MiDropSupport::Hidden if !status.supported => "需要 Windows 11 x64",
         MiDropSupport::Hidden => "未找到小米互联客户端",
     };
@@ -81,27 +72,26 @@ pub(super) fn probe() -> Result<(MiDropSupport, String)> {
 pub fn midrop_status() -> Result<Vec<String>> {
     let status = midrop::current_state()?;
     let mut lines = vec![summary(&status)];
-    let distribution = match status.distribution {
-        Distribution::Development => {
-            if status.developer_mode {
-                "开发注册（系统已允许）"
-            } else {
-                "开发注册（系统未开启开发者模式）"
-            }
-        }
-        Distribution::Signed if status.local_certificate.is_some() => "自签名 MSIX",
-        Distribution::Signed => "签名 MSIX",
-        Distribution::Missing => "未内嵌，请使用 midrop/Build.ps1 构建",
-    };
-    lines.push(format!("  内嵌方式：{distribution}"));
-    if let Some(cert) = &status.local_certificate {
-        lines.push(format!("  MiDropExt.cer SHA-256：{}", cert.sha256));
-        lines.push(if cert.trusted {
-            "  已在本地计算机的「受信任的人」中找到匹配的证书。".into()
+    if let Some(cert) = &status.certificate {
+        let kind = if cert.self_signed {
+            "自签名 MSIX"
         } else {
-            "  未找到匹配证书。确认来源和指纹后可手动导入「本地计算机 → 受信任的人」，然后刷新。"
-                .into()
+            "签名 MSIX"
+        };
+        lines.push(format!(
+            "  内嵌方式：{kind}，证书有效期至 {} UTC",
+            cert.expires
+        ));
+        lines.push(format!("  签名证书 SHA-256：{}", cert.sha256));
+        lines.push(match &cert.trust {
+            Trust::Trusted => "  Windows 已信任内嵌签名证书。".into(),
+            Trust::NeedsConsent => {
+                "  请核对发布来源与指纹，选择「安装证书」或运行 midrop trust 并确认。".into()
+            }
+            Trust::Blocked(reason) => format!("  无法使用此签名证书。{reason}"),
         });
+    } else {
+        lines.push("  未内嵌签名包，请使用 midrop/Build.ps1 构建。".into());
     }
     if let Some(version) = status.installed {
         lines.push(format!("  当前用户的扩展版本：{version}"));
@@ -120,6 +110,60 @@ pub fn midrop_status() -> Result<Vec<String>> {
         lines.push("  未检测到客户端，仍可还原已注册的扩展。".into());
     }
     Ok(lines)
+}
+
+/// 确认时捕获证书指纹，后续操作不能改用任意文件或证书。
+#[derive(Debug)]
+pub struct MiDropTrustPlan {
+    sha256: String,
+    expires: &'static str,
+}
+
+impl MiDropTrustPlan {
+    pub fn description(&self, lang: crate::i18n::Lang) -> String {
+        let (left, right) = self.sha256.split_at(32);
+        crate::i18n::tr("midrop.trust.description", lang)
+            .replace("{sha256}", &format!("{left}\n{right}"))
+            .replace("{expires}", self.expires)
+    }
+}
+
+/// 已信任时无需重复确认或写入。检查失败与缺少信任分开处理。
+pub fn prepare_midrop_trust() -> Result<Option<MiDropTrustPlan>> {
+    let cert = midrop::certificate().context("未内嵌 MiDropExt 签名证书")?;
+    match cert.trust {
+        Trust::Trusted => Ok(None),
+        Trust::Blocked(reason) => bail!("证书无法安装。{reason}"),
+        Trust::NeedsConsent => {
+            ensure!(cert.self_signed, "仅允许安装内嵌自签名证书");
+            Ok(Some(MiDropTrustPlan {
+                sha256: cert.sha256,
+                expires: cert.expires,
+            }))
+        }
+    }
+}
+
+pub fn trust_midrop_certificate(plan: MiDropTrustPlan) -> Result<Vec<String>> {
+    let mut log = Vec::new();
+    run_patch(
+        &PatchOp::new(&[], true),
+        &mut log,
+        || midrop::trust_certificate(&plan.sha256),
+        |outcome| {
+            vec![
+                match outcome {
+                    PatchOutcome::Patched => {
+                        "✓ 已将内嵌证书添加到本地计算机的「受信任的人」".into()
+                    }
+                    PatchOutcome::AlreadyPatched => "本机已信任该证书，无需重复添加".into(),
+                },
+                format!("SHA-256：{}", plan.sha256),
+                "尚未释放扩展。选择「应用」或运行 midrop apply 即可注册。".into(),
+            ]
+        },
+    )?;
+    Ok(log)
 }
 
 fn operation(action: impl Fn() -> Result<&'static str>) -> Result<Vec<String>> {
