@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use super::theme;
-use mipcmanager_patch::i18n::{self, Lang};
+use mipcplus::i18n::{self, Lang};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub fn draw_tabs(f: &mut Frame, area: Rect, titles: &[&str], active: usize) {

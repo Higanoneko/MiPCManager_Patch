@@ -1,11 +1,10 @@
+#[cfg(any(feature = "cli", feature = "gui"))]
+#[path = "resources/windows.rs"]
+mod windows;
+
 fn main() {
     configure_midrop();
-    println!("cargo:rerun-if-changed=resources/mipcm_patch.rc");
-    println!("cargo:rerun-if-changed=resources/mipcm_patch.exe.manifest");
-    println!("cargo:rerun-if-changed=resources/mipcm_gui.rc");
-    println!("cargo:rerun-if-changed=resources/mipcm_gui.exe.manifest");
-    println!("cargo:rerun-if-changed=resources/mipcm_gui_test.rc");
-    println!("cargo:rerun-if-changed=resources/mipcm_gui_test.exe.manifest");
+    println!("cargo:rerun-if-changed=resources");
     println!("cargo:rerun-if-changed=assets/MiPCManager.ico");
     #[cfg(feature = "gui")]
     {
@@ -25,34 +24,16 @@ fn main() {
 
     // CLI：仅 requireAdministrator。
     #[cfg(feature = "cli")]
-    embed_resource::compile_for(
-        "resources/mipcm_patch.rc",
-        ["MiPCM_CLI"],
-        embed_resource::NONE,
-    )
-    .manifest_required()
-    .unwrap();
+    windows::embed("resources/mipcplus_cli.rc", "MIPCPlus_CLI");
 
     // GUI：requireAdministrator + Common Controls v6（现代主题）。
     // 设置 MIPCM_SKIP_GUI_MANIFEST=1 可跳过（便于本机无 UAC 冒烟测试）。
     #[cfg(feature = "gui")]
     if std::env::var_os("MIPCM_SKIP_GUI_MANIFEST").is_none() {
-        embed_resource::compile_for(
-            "resources/mipcm_gui.rc",
-            ["MiPCM_GUI"],
-            embed_resource::NONE,
-        )
-        .manifest_required()
-        .unwrap();
+        windows::embed("resources/mipcplus_gui.rc", "MIPCPlus_GUI");
     } else {
         // 仍嵌入图标 + Common Controls v6，但不强制管理员，便于自动化冒烟。
-        embed_resource::compile_for(
-            "resources/mipcm_gui_test.rc",
-            ["MiPCM_GUI"],
-            embed_resource::NONE,
-        )
-        .manifest_required()
-        .unwrap();
+        windows::embed("resources/mipcplus_gui_test.rc", "MIPCPlus_GUI");
     }
 }
 
@@ -80,6 +61,7 @@ fn configure_midrop() {
     );
     println!("cargo:rerun-if-changed={}", path.display());
     println!("cargo:rerun-if-changed=midrop/AppxManifest.xml");
+    println!("cargo:rerun-if-changed=midrop/NOTICE.txt");
     println!("cargo:rerun-if-changed=midrop/Verify.ps1");
     println!("cargo:rerun-if-changed=assets/MiDrop.ico");
     println!("cargo:rerun-if-changed=assets/MiDrop.png");

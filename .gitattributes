@@ -1,0 +1,6 @@
+# The signed MSIX manifest and notice are verified byte for byte on Windows.
+midrop/AppxManifest.xml text eol=lf
+midrop/NOTICE.txt text eol=lf
+*.ico binary
+*.png binary
+*.dll binary

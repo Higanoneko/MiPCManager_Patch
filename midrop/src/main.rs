@@ -7,7 +7,7 @@ mod share;
 
 #[cfg(windows)]
 fn run() -> anyhow::Result<()> {
-    use mipcm_midrop::selection::Selection;
+    use mipcplus_midrop::selection::Selection;
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
         [flag] if flag == "--selection" => {

@@ -1,7 +1,7 @@
 //! Windows 共享目标只声明 StorageItems，不接收没有文件路径的位图、网页或文本。
 use crate::dispatch;
 use anyhow::{Context, Result};
-use mipcm_midrop::selection::Selection;
+use mipcplus_midrop::selection::Selection;
 use windows::{
     ApplicationModel::{
         Activation::ShareTargetActivatedEventArgs, AppInstance,

@@ -13,7 +13,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 
-use mipcmanager_patch::{i18n, ops};
+use mipcplus::{i18n, ops};
 
 use self::app::App;
 

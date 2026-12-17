@@ -13,7 +13,7 @@ use anyhow::{Result, bail};
 /// # 示例
 ///
 /// ```
-/// use mipcmanager_patch::infra::bytes::find_bytes;
+/// use mipcplus::infra::bytes::find_bytes;
 ///
 /// assert_eq!(find_bytes(b"hello world", b"world"), Some(6));
 /// assert_eq!(find_bytes(b"abc", b""), None);
@@ -98,7 +98,7 @@ pub fn utf16z(value: &str) -> Vec<u8> {
 /// # 示例
 ///
 /// ```
-/// use mipcmanager_patch::infra::bytes::locate_single_byte;
+/// use mipcplus::infra::bytes::locate_single_byte;
 ///
 /// let data = vec![0xAA, 0xBB, 0x47, 0xCC, 0xDD];
 /// let idx = locate_single_byte(&data, &[0xAA, 0xBB], &[0xCC, 0xDD], &[0x47, 0x06]).unwrap();

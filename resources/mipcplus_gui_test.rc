@@ -1,0 +1,6 @@
+#define RT_MANIFEST 24
+1 RT_MANIFEST "mipcplus_gui_test.exe.manifest"
+1 ICON "../assets/MiPCManager.ico"
+#define APP_DESCRIPTION "MIPCPlus GUI"
+#include "MIPCPlus_GUI.h"
+#include "version.rcinc"

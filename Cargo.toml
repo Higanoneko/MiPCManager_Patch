@@ -3,23 +3,25 @@ members = ["midrop"]
 default-members = ["."]
 resolver = "3"
 
-[package]
-name = "mipcmanager_patch"
-version = "3.0.1"
+[workspace.package]
+version = "3.0.0"
 edition = "2024"
-description = "小米电脑管家、小米互联与超级小爱功能增强工具，支持 6.0 控制中心与互联地区适配"
 
-[lib]
-name = "mipcmanager_patch"
-path = "src/lib.rs"
+[package]
+name = "mipcplus"
+version.workspace = true
+edition.workspace = true
+description = "小米电脑管家与小米互联互通增强工具，支持超级小爱安装与维护"
+repository = "https://github.com/Higanoneko/MIPCPlus"
+publish = false
 
 [[bin]]
-name = "MiPCM_CLI"
+name = "MIPCPlus_CLI"
 path = "src/main.rs"
 required-features = ["cli"]
 
 [[bin]]
-name = "MiPCM_GUI"
+name = "MIPCPlus_GUI"
 path = "src/ui/gui/app.rs"
 required-features = ["gui"]
 

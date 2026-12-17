@@ -7,7 +7,7 @@
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
     IgnorableNamespaces="com desktop4 desktop5 rescap uap">
   <Identity Name="Higanoneko.MiPCM.MiDropExt" Publisher="CN=Higanoneko"
-            Version="3.0.1.0" ProcessorArchitecture="x64" />
+            Version="3.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>MiDropExt · 小米互传</DisplayName>
     <PublisherDisplayName>Higanoneko</PublisherDisplayName>
@@ -29,7 +29,7 @@
         <com:Extension Category="windows.comServer">
           <com:ComServer>
             <com:SurrogateServer DisplayName="MiPCM MiDropExt">
-              <com:Class Id="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" Path="mipcm_midrop.dll" ThreadingModel="STA" />
+              <com:Class Id="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" Path="mipcplus_midrop.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>

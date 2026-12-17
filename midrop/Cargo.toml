@@ -1,11 +1,11 @@
 [package]
-name = "mipcm-midrop"
-version = "3.0.1"
-edition = "2024"
+name = "mipcplus-midrop"
+version.workspace = true
+edition.workspace = true
 publish = false
 
 [lib]
-name = "mipcm_midrop"
+name = "mipcplus_midrop"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
@@ -19,7 +19,7 @@ harness = false
 
 [target.'cfg(windows)'.dependencies]
 anyhow = "1"
-mipcmanager_patch = { path = "..", default-features = false }
+mipcplus = { path = "..", default-features = false }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "ApplicationModel_Activation",

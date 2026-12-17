@@ -12,7 +12,7 @@ use ratatui::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use mipcmanager_patch::{
+use mipcplus::{
     devicelist,
     i18n::{self, Lang},
     ops::{self, BroadcastMode},
@@ -790,7 +790,7 @@ impl App {
     }
 
     fn render_header(&self, f: &mut Frame, area: Rect) {
-        let title = format!(" MiPCM Patch v{}", env!("CARGO_PKG_VERSION"));
+        let title = format!(" MIPCPlus v{}", env!("CARGO_PKG_VERSION"));
         let mut title_spans = vec![Span::styled(title, theme::header_title())];
 
         if let Some(operation) = &self.operation {

@@ -1,1 +1,4 @@
 1 ICON "../assets/MiDrop.ico"
+#define APP_DESCRIPTION "MIPCPlus MiDrop"
+#include "MiDropShare.h"
+#include "../resources/version.rcinc"

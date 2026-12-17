@@ -4,11 +4,36 @@
 #[cfg(not(windows))]
 fn main() {}
 
+// Cargo 可为测试程序和 cdylib 分配不同的中间目录。使用 build 导出的目标，
+// 避免扫描散列目录时误加载旧版本。打包测试还可直接指定本次构建的 DLL。
+#[cfg(windows)]
+fn explorer_dll() -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::{Context, ensure};
+    use std::{path::Path, process::Command};
+
+    if let Some(file) = std::env::var_os("MIPCPLUS_TEST_DLL") {
+        return Ok(file.into());
+    }
+    let profile = Path::new(env!("CARGO_BIN_EXE_MiDropShare"))
+        .parent()
+        .context("找不到 Cargo 产物目录")?;
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", "--frozen", "--lib", "--target-dir"])
+        .arg(profile.parent().context("找不到 Cargo 目标目录")?);
+    if !cfg!(debug_assertions) {
+        build.arg("--release");
+    }
+    ensure!(build.status()?.success(), "无法构建资源管理器扩展");
+    Ok(profile.join("mipcplus_midrop.dll"))
+}
+
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
-    use mipcm_midrop::selection::Selection;
-    use mipcmanager_patch::infra::bytes::find_bytes;
+    use mipcplus::infra::bytes::find_bytes;
+    use mipcplus_midrop::selection::Selection;
     use std::{
         ffi::c_void,
         fs,
@@ -47,8 +72,9 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let temp = tempfile::tempdir()?;
-    let dll = temp.path().join("mipcm_midrop.dll");
-    fs::copy(dir.join("mipcm_midrop.dll"), &dll)?;
+    let dll = temp.path().join("mipcplus_midrop.dll");
+    let source = explorer_dll()?;
+    fs::copy(&source, &dll).with_context(|| format!("读取扩展 {}", source.display()))?;
     fs::write(
         temp.path().join("MiDrop.ico"),
         include_bytes!("../../assets/MiDrop.ico"),

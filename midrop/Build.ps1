@@ -1,4 +1,4 @@
-# PowerShell 7, x64 MSVC, Windows SDK. Only the integrated patcher is distributed.
+# PowerShell 7, x64 MSVC, Windows SDK. Only the integrated MIPCPlus ZIP is distributed.
 # -InitializeSigning is explicit and never overwrites an existing identity.
 # -SignedMsix accepts a pre-signed build input without accessing any private key.
 [CmdletBinding(DefaultParameterSetName = 'Local')]
@@ -38,9 +38,11 @@ try {
     $package = [xml][IO.File]::ReadAllText($manifest)
     $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Unable to read Cargo metadata' }
-    $version = ($metadata.packages | Where-Object name -eq 'mipcmanager_patch').version
-    if ($package.Package.Identity.Version -ne "$version.0") {
-        throw 'The MiDropExt manifest and patcher versions must match.'
+    $version = ($metadata.packages | Where-Object name -eq 'mipcplus').version
+    if ($version -notmatch '^\d+\.\d+\.\d+$' -or
+        ($metadata.packages | Where-Object name -eq 'mipcplus-midrop').version -ne $version -or
+        $package.Package.Identity.Version -ne "$version.0") {
+        throw 'Both Cargo packages and the MiDropExt manifest must share one version.'
     }
 
     if ($SignedMsix) {
@@ -62,16 +64,16 @@ try {
         $sdk = Get-ChildItem -Path "$([Environment]::GetFolderPath('ProgramFilesX86'))\Windows Kits\10\bin\10.*\x64\makeappx.exe" -File |
             Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
         if (!$sdk) { throw 'Install the Windows 11 SDK (MakeAppx.exe).' }
-        & cargo build --locked --release --target-dir $target -p mipcm-midrop
+        & cargo build --locked --release --target-dir $target -p mipcplus-midrop
         if ($LASTEXITCODE -ne 0) { throw 'Unable to build MiDropExt' }
 
         $out = Join-Path $target 'midrop'
-        $layout = Join-Path $out 'layout'
+        $layout = Join-Path $out 'layout-mipcplus'
         [void][IO.Directory]::CreateDirectory($layout)
         $inputs = [ordered]@{
             'AppxManifest.xml' = $manifest
             'NOTICE.txt' = Join-Path $PSScriptRoot 'NOTICE.txt'
-            'mipcm_midrop.dll' = Join-Path $target 'release\mipcm_midrop.dll'
+            'mipcplus_midrop.dll' = Join-Path $target 'release\mipcplus_midrop.dll'
             'MiDropShare.exe' = Join-Path $target 'release\MiDropShare.exe'
             'Logo.png' = Join-Path $repo 'assets\MiDrop.png'
             'MiDrop.ico' = Join-Path $repo 'assets\MiDrop.ico'
@@ -111,22 +113,38 @@ try {
 
     $env:MIPCM_MIDROP_PAYLOAD = $payload
     $env:MIPCM_MIDROP_LOCAL_CERTIFICATE = $certPath
-    & cargo build --locked --release --target-dir $target --bin MiPCM_CLI --bin MiPCM_GUI
+    & cargo build --locked --release --target-dir $target --bin MIPCPlus_CLI --bin MIPCPlus_GUI
     if ($LASTEXITCODE -ne 0) { throw 'Unable to embed signed MiDropExt' }
 
-    $folder = "MiPCM_Patch-$version-x64-" + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff')
+    $folder = "MIPCPlus-$version-x64-" + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff')
     $release = Join-Path $target "releases\$folder"
     [void](New-Item -Path $release -ItemType Directory -Force)
-    $archive = Join-Path $release "MiPCM_Patch_v$($version)_x64.zip"
+    $archive = Join-Path $release "MIPCPlus_v$($version)_x64.zip"
     $files = [ordered]@{
-        'MiPCM_CLI.exe' = Join-Path $target 'release\MiPCM_CLI.exe'
-        'MiPCM_GUI.exe' = Join-Path $target 'release\MiPCM_GUI.exe'
+        'MIPCPlus_CLI.exe' = Join-Path $target 'release\MIPCPlus_CLI.exe'
+        'MIPCPlus_GUI.exe' = Join-Path $target 'release\MIPCPlus_GUI.exe'
         'NOTICE.txt' = Join-Path $PSScriptRoot 'NOTICE.txt'
         'LICENSE' = Join-Path $repo 'LICENSE'
     }
     if ($certPath) {
         $files['Install.zh-CN.txt'] = Join-Path $PSScriptRoot 'Install.zh-CN.txt'
         $files['MiDropExt.cer'] = $certPath
+    }
+    # A successful Cargo exit alone does not prove that both release targets used the signed inputs.
+    $content = [Text.Encoding]::Latin1
+    $msix = $content.GetString([IO.File]::ReadAllBytes($payload))
+    $der = if ($certPath) { $content.GetString([IO.File]::ReadAllBytes($certPath)) }
+    foreach ($name in 'MIPCPlus_CLI.exe', 'MIPCPlus_GUI.exe') {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($files[$name])
+        if ($info.ProductName -cne 'MIPCPlus' -or $info.OriginalFilename -cne $name -or
+            $info.ProductVersion -cne $version -or $info.FileVersion -cne $version) {
+            throw "Incorrect Windows file properties in $name"
+        }
+        $exe = $content.GetString([IO.File]::ReadAllBytes($files[$name]))
+        if (!$exe.Contains($msix, [StringComparison]::Ordinal) -or
+            ($der -and !$exe.Contains($der, [StringComparison]::Ordinal))) {
+            throw "Signed extension or public certificate missing from $name"
+        }
     }
     Write-MiDropArchive $archive $files
 } finally {

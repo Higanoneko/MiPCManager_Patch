@@ -68,7 +68,7 @@ $manifest = Join-Path $PSScriptRoot 'AppxManifest.xml'
 $identity = ([xml][IO.File]::ReadAllText($manifest)).Package.Identity
 $zip = [IO.Compression.ZipFile]::OpenRead($PackagePath)
 try {
-    $files = @('AppxManifest.xml','NOTICE.txt','mipcm_midrop.dll','MiDropShare.exe','Logo.png','MiDrop.ico')
+    $files = @('AppxManifest.xml','NOTICE.txt','mipcplus_midrop.dll','MiDropShare.exe','Logo.png','MiDrop.ico')
     $required = $files + @('AppxBlockMap.xml','[Content_Types].xml','AppxSignature.p7x')
     $allowed = $required + @('AppxMetadata/CodeIntegrity.cat')
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -84,6 +84,7 @@ try {
     if (!$Inputs) {
         $Inputs = @{
             'AppxManifest.xml' = $manifest
+            'NOTICE.txt' = Join-Path $PSScriptRoot 'NOTICE.txt'
             'MiDrop.ico' = Join-Path $PSScriptRoot '..\assets\MiDrop.ico'
             'Logo.png' = Join-Path $PSScriptRoot '..\assets\MiDrop.png'
         }

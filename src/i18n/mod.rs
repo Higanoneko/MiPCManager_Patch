@@ -64,7 +64,7 @@ macro_rules! tr_table {
 
 tr_table!(tr_zh, {
     // ── 通用 ──
-    "app.title" => "MiPCM Patch",
+    "app.title" => "MIPCPlus",
     "btn.apply" => "应用",
     "btn.status" => "状态",
     "btn.revert" => "还原",
@@ -86,11 +86,11 @@ tr_table!(tr_zh, {
     "hint.uninstall.product" => "完整卸载主程序、子产品、移除服务、清理临时文件 (不可逆! ) ",
     "hint.uninstall.warn" => "注意: 卸载操作不可逆! ",
     "hint.log.empty" => "操作日志将显示在这里…",
-    "hint.install.tui" => "💡 安装请使用命令行: MiPCM_CLI install",
+    "hint.install.tui" => "💡 安装请使用命令行: MIPCPlus_CLI install",
 
     // ── 面板/章节标题 ──
     "section.status" => "安装状态",
-    "section.patches" => "补丁操作",
+    "section.patches" => "功能增强",
     "section.uninstall" => "卸载",
     "section.install" => "安装",
     "section.log" => "日志",
@@ -154,7 +154,7 @@ tr_table!(tr_zh, {
     "patch.xiaoai.desc" => "部署安装与运行所需的专用 userenv.dll；完成后需重启电脑",
 
     // ── CLI 命令 ──
-    "cli.about" => "小米电脑管家功能增强补丁工具",
+    "cli.about" => "小米电脑管家与小米互联互通增强工具",
     "cli.cmd.status" => "查看安装信息与补丁状态",
     "cli.cmd.locale" => "地区伪装 (micont_rtm.dll) ",
     "cli.cmd.camera" => "抑制「请确认摄像头状态」弹窗 (PcControlCenter.dll) ",
@@ -257,7 +257,7 @@ tr_table!(tr_zh, {
     "gui.browse.filter" => "安装包",
 
     // ── TUI ──
-    "tui.tab.patches" => "补丁",
+    "tui.tab.patches" => "增强",
     "tui.tab.install" => "安装",
     "tui.tab.uninstall" => "卸载",
     "tui.tab.log" => "日志",
@@ -293,10 +293,10 @@ tr_table!(tr_zh, {
     // ── TUI 安装面板 ──
     "tui.install.title" => "支持从 URL 下载 或 指定本地安装包：",
     "tui.install.desc" => "文件名仅用于筛选候选。请核实安装包来源与安装结果。",
-    "tui.install.hint.cmd1" => "  MiPCM_CLI install --url https://...",
-    "tui.install.hint.cmd2" => "  MiPCM_CLI install --installer XiaomiPCManager.exe",
-    "tui.install.hint.xiaoai1" => "  MiPCM_CLI xiaoai install --url https://...",
-    "tui.install.hint.xiaoai2" => "  MiPCM_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
+    "tui.install.hint.cmd1" => "  MIPCPlus_CLI install --url https://...",
+    "tui.install.hint.cmd2" => "  MIPCPlus_CLI install --installer XiaomiPCManager.exe",
+    "tui.install.hint.xiaoai1" => "  MIPCPlus_CLI xiaoai install --url https://...",
+    "tui.install.hint.xiaoai2" => "  MIPCPlus_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
 
     // ── TUI 卸载提示 ──
     "tui.uninstall.msix.desc" => "只卸载旧版 MiDrop Ext，完成后重启资源管理器",
@@ -376,7 +376,7 @@ tr_table!(tr_zh, {
 
 tr_table!(tr_en, {
     // ── 通用 ──
-    "app.title" => "MiPCM Patch",
+    "app.title" => "MIPCPlus",
     "btn.apply" => "Apply",
     "btn.status" => "Status",
     "btn.revert" => "Revert",
@@ -398,11 +398,11 @@ tr_table!(tr_en, {
     "hint.uninstall.product" => "Complete uninstall: main program, sub-products, services, temp files (irreversible!)",
     "hint.uninstall.warn" => "Warning: uninstall is irreversible!",
     "hint.log.empty" => "Operation log will appear here…",
-    "hint.install.tui" => "💡 Install via command line: MiPCM_CLI install",
+    "hint.install.tui" => "💡 Install via command line: MIPCPlus_CLI install",
 
     // ── 面板/章节标题 ──
     "section.status" => "Install Status",
-    "section.patches" => "Patch Operations",
+    "section.patches" => "Enhancements",
     "section.uninstall" => "Uninstall",
     "section.install" => "Install",
     "section.log" => "Log",
@@ -466,7 +466,7 @@ tr_table!(tr_en, {
     "patch.xiaoai.desc" => "Deploy the dedicated userenv.dll required for install and runtime; reboot afterwards",
 
     // ── CLI 命令 ──
-    "cli.about" => "MiPCManager Enhancement Patch Tool",
+    "cli.about" => "Enhancements for Xiaomi PC Manager and Xiaomi HyperConnect",
     "cli.cmd.status" => "View installation info and patch status",
     "cli.cmd.locale" => "Locale spoof (micont_rtm.dll)",
     "cli.cmd.camera" => "Suppress camera toast (PcControlCenter.dll)",
@@ -569,7 +569,7 @@ tr_table!(tr_en, {
     "gui.browse.filter" => "Installer",
 
     // ── TUI ──
-    "tui.tab.patches" => "Patches",
+    "tui.tab.patches" => "Enhance",
     "tui.tab.install" => "Install",
     "tui.tab.uninstall" => "Uninstall",
     "tui.tab.log" => "Log",
@@ -605,10 +605,10 @@ tr_table!(tr_en, {
     // ── TUI 安装面板 ──
     "tui.install.title" => "Download from URL or specify local installer:",
     "tui.install.desc" => "File names only identify candidates. Check the source and installation result.",
-    "tui.install.hint.cmd1" => "  MiPCM_CLI install --url https://...",
-    "tui.install.hint.cmd2" => "  MiPCM_CLI install --installer XiaomiPCManager.exe",
-    "tui.install.hint.xiaoai1" => "  MiPCM_CLI xiaoai install --url https://...",
-    "tui.install.hint.xiaoai2" => "  MiPCM_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
+    "tui.install.hint.cmd1" => "  MIPCPlus_CLI install --url https://...",
+    "tui.install.hint.cmd2" => "  MIPCPlus_CLI install --installer XiaomiPCManager.exe",
+    "tui.install.hint.xiaoai1" => "  MIPCPlus_CLI xiaoai install --url https://...",
+    "tui.install.hint.xiaoai2" => "  MIPCPlus_CLI xiaoai install --installer XiaoaiAgent_Setup.exe",
 
     // ── TUI 卸载提示 ──
     "tui.uninstall.msix.desc" => "Remove only the legacy MiDrop Ext and restart Explorer",

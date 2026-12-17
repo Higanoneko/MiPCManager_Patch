@@ -2769,20 +2769,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "mipcm-midrop"
-version = "3.0.1"
-dependencies = [
- "anyhow",
- "embed-resource",
- "mipcmanager_patch",
- "tempfile",
- "windows",
- "windows-core",
-]
-
-[[package]]
-name = "mipcmanager_patch"
-version = "3.0.1"
+name = "mipcplus"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2804,6 +2792,18 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "winreg",
+]
+
+[[package]]
+name = "mipcplus-midrop"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "embed-resource",
+ "mipcplus",
+ "tempfile",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

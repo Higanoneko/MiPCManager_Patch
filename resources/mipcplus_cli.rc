@@ -1,0 +1,6 @@
+#define RT_MANIFEST 24
+1 RT_MANIFEST "mipcplus_cli.exe.manifest"
+1 ICON "../assets/MiPCManager.ico"
+#define APP_DESCRIPTION "MIPCPlus CLI"
+#include "MIPCPlus_CLI.h"
+#include "version.rcinc"

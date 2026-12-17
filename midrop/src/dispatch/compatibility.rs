@@ -1,7 +1,7 @@
 //! 缺少原生菜单时，沿用 MiDropShellExtForWindows11 的本地消息格式。
 use anyhow::{Context, Result, bail, ensure};
-use mipcm_midrop::selection::Selection;
-use mipcmanager_patch::patches::midrop::Client;
+use mipcplus::patches::midrop::Client;
+use mipcplus_midrop::selection::Selection;
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -158,7 +158,7 @@ mod tests {
         // 使用专属窗口类和隐藏的顶层窗口，走真实查找流程，绝不向小米客户端发送。
         unsafe {
             let class = WNDCLASSW {
-                lpszClassName: w!("MiPCM.Share.Test.Receiver"),
+                lpszClassName: w!("MIPCPlus.Share.Test.Receiver"),
                 lpfnWndProc: Some(receive),
                 hInstance: GetModuleHandleW(None)?.into(),
                 ..Default::default()
@@ -185,7 +185,7 @@ mod tests {
                 receivers: vec![std::env::current_exe()?],
                 native_menu: false,
             };
-            let classes = [w!("MiPCM.Share.Test.Absent"), class.lpszClassName];
+            let classes = [w!("MIPCPlus.Share.Test.Absent"), class.lpszClassName];
             assert!(window(&["wrong.exe".into()], &classes).is_none());
             send_to(&client, &files, &classes)?;
             RECEIVED.with_borrow(|saved| assert_eq!(saved, files.units()));

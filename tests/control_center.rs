@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use mipcmanager_patch::{
+use mipcplus::{
     infra::{
         dotnet,
         pe::{PeImage, dir},
@@ -232,7 +232,7 @@ fn ops_respects_the_version_root_and_missing_or_foreign_backups() {
 
 #[test]
 fn version_root_combines_settings_and_control_without_touching_hotkeys() {
-    use mipcmanager_patch::patches::hotkey;
+    use mipcplus::patches::hotkey;
 
     for (hotkey_first, undo_hotkey_first) in
         [(false, false), (false, true), (true, false), (true, true)]
@@ -309,7 +309,7 @@ fn version_root_combines_settings_and_control_without_touching_hotkeys() {
 
 #[test]
 fn settings_lock_rolls_back_dll_and_changed_marker_blocks_the_whole_revert() {
-    use mipcmanager_patch::patches::hotkey;
+    use mipcplus::patches::hotkey;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
@@ -349,7 +349,7 @@ fn settings_lock_rolls_back_dll_and_changed_marker_blocks_the_whole_revert() {
 
 #[test]
 fn incompatible_settings_do_not_block_dll_and_external_dll_is_not_claimed() {
-    use mipcmanager_patch::patches::hotkey;
+    use mipcplus::patches::hotkey;
     let temp = tempfile::tempdir().unwrap();
     let version = temp.path().join("6.0.2.47");
     let js = version.join(hotkey::TARGET_RELATIVE_PATH);
@@ -383,7 +383,7 @@ fn incompatible_settings_do_not_block_dll_and_external_dll_is_not_claimed() {
 #[test]
 #[ignore = "requires MIPCM_SETTINGS_FIXTURE pointing to the 6.0.2.47 version directory and Node.js"]
 fn settings_on_manager_60247_and_existing_dll_patch() {
-    use mipcmanager_patch::patches::hotkey;
+    use mipcplus::patches::hotkey;
     let source = PathBuf::from(std::env::var_os("MIPCM_SETTINGS_FIXTURE").unwrap());
     let read_original = |file: &Path| {
         let backup = install::backup_path(file);
@@ -451,7 +451,7 @@ mod cli {
     use super::*;
 
     fn run(target: &Path, feature: &str, action: &str, extra: &[&str], success: bool) -> String {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_MiPCM_CLI"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_MIPCPlus_CLI"));
         command
             .current_dir(target.parent().unwrap())
             .env("MIPCM_NO_ELEVATE", "1")
@@ -482,7 +482,7 @@ mod cli {
         let control = fixture(&version, "x64", Some("EXTRA_CONTROL"));
         let original = fs::read(&control).unwrap();
         let region = component.join("micont_rtm.dll");
-        let geo = mipcmanager_patch::infra::bytes::utf16z(r"Control Panel\International\Geo");
+        let geo = mipcplus::infra::bytes::utf16z(r"Control Panel\International\Geo");
         fs::write(&region, &geo).unwrap();
 
         let initial = run(&control, "control-center", "status", &[], true);

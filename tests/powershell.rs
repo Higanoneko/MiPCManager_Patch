@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use mipcmanager_patch::infra::powershell::run_powershell;
+use mipcplus::infra::powershell::run_powershell;
 use std::env;
 use std::sync::Mutex;
 

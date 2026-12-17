@@ -1,5 +1,5 @@
 //! 前端只能确认已经展示的计划。取消会丢弃计划，执行会消耗计划。
-use mipcmanager_patch::{i18n::Lang, ops};
+use mipcplus::{i18n::Lang, ops};
 
 pub enum Confirmation {
     Uninstall(ops::UninstallPlan),

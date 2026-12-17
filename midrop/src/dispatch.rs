@@ -2,8 +2,8 @@
 mod compatibility;
 
 use anyhow::{Context, Result, ensure};
-use mipcm_midrop::selection::Selection;
-use mipcmanager_patch::patches::midrop::{Client, detect_client};
+use mipcplus::patches::midrop::{Client, detect_client};
+use mipcplus_midrop::selection::Selection;
 use windows::{
     Win32::{
         Foundation::{E_NOINTERFACE, E_NOTIMPL, REGDB_E_CLASSNOTREG},

@@ -1,14 +1,18 @@
-//! 小米电脑管家 / 小米互联 功能增强补丁工具（命令行前端）。
+//! MIPCPlus 命令行与终端界面入口。
 
 mod ui;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use mipcmanager_patch::{devicelist, elevate, i18n, ops};
+use mipcplus::{devicelist, elevate, i18n, ops};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "MiPCM_CLI", about = "小米电脑管家功能增强补丁工具", version)]
+#[command(
+    name = "MIPCPlus_CLI",
+    about = "小米电脑管家与小米互联互通增强工具",
+    version
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -671,20 +675,20 @@ mod install_routing_tests {
     fn midrop_and_legacy_msix_have_separate_commands() {
         for name in ["status", "trust", "apply", "revert"] {
             assert!(matches!(
-                Cli::try_parse_from(["MiPCM_CLI", "midrop", name])
+                Cli::try_parse_from(["MIPCPlus_CLI", "midrop", name])
                     .unwrap()
                     .command,
                 Some(Command::Midrop { .. })
             ));
         }
         assert!(
-            Cli::try_parse_from(["MiPCM_CLI", "midrop", "apply", "--dll", "other.dll"]).is_err()
+            Cli::try_parse_from(["MIPCPlus_CLI", "midrop", "apply", "--dll", "other.dll"]).is_err()
         );
         for arg in ["--yes", "--force", "other.cer"] {
-            assert!(Cli::try_parse_from(["MiPCM_CLI", "midrop", "trust", arg]).is_err());
+            assert!(Cli::try_parse_from(["MIPCPlus_CLI", "midrop", "trust", arg]).is_err());
         }
         assert!(matches!(
-            Cli::try_parse_from(["MiPCM_CLI", "uninstall", "msix"])
+            Cli::try_parse_from(["MIPCPlus_CLI", "uninstall", "msix"])
                 .unwrap()
                 .command,
             Some(Command::Uninstall {
@@ -702,7 +706,7 @@ mod install_routing_tests {
             vec!["--no-restart", "--no-logon-guard"],
         ] {
             let cli = Cli::try_parse_from(
-                ["MiPCM_CLI", "continuity", "apply", "--dir", "fixture"]
+                ["MIPCPlus_CLI", "continuity", "apply", "--dir", "fixture"]
                     .into_iter()
                     .chain(args.iter().copied()),
             )
@@ -723,9 +727,11 @@ mod install_routing_tests {
             assert_eq!(no_logon_guard, args.contains(&"--no-logon-guard"));
         }
         assert!(
-            Cli::try_parse_from(["MiPCM_CLI", "continuity", "status", "--no-restart"]).is_err()
+            Cli::try_parse_from(["MIPCPlus_CLI", "continuity", "status", "--no-restart"]).is_err()
         );
-        assert!(Cli::try_parse_from(["MiPCM_CLI", "continuity", "revert", "--no-restart"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["MIPCPlus_CLI", "continuity", "revert", "--no-restart"]).is_ok()
+        );
     }
 
     #[test]
@@ -755,14 +761,19 @@ mod install_routing_tests {
 
     #[test]
     fn install_cli_accepts_exactly_one_package_source() {
-        assert!(Cli::try_parse_from(["MiPCM_CLI", "install"]).is_ok());
+        assert!(Cli::try_parse_from(["MIPCPlus_CLI", "install"]).is_ok());
         assert!(
-            Cli::try_parse_from(["MiPCM_CLI", "install", "--installer", "XiaomiPCManager.exe"])
-                .is_ok()
+            Cli::try_parse_from([
+                "MIPCPlus_CLI",
+                "install",
+                "--installer",
+                "XiaomiPCManager.exe"
+            ])
+            .is_ok()
         );
         assert!(
             Cli::try_parse_from([
-                "MiPCM_CLI",
+                "MIPCPlus_CLI",
                 "install",
                 "--url",
                 "https://example.com/XiaomiPCManager.exe"
@@ -771,7 +782,7 @@ mod install_routing_tests {
         );
         assert!(
             Cli::try_parse_from([
-                "MiPCM_CLI",
+                "MIPCPlus_CLI",
                 "install",
                 "--installer",
                 "local.exe",
@@ -789,7 +800,7 @@ mod device_list_tests {
 
     #[test]
     fn device_apply_default_model_comes_from_device_list() {
-        let cli = Cli::try_parse_from(["MiPCM_CLI", "device", "apply"]).unwrap();
+        let cli = Cli::try_parse_from(["MIPCPlus_CLI", "device", "apply"]).unwrap();
         let Some(Command::Device {
             action: DeviceAction::Apply { model, .. },
         }) = cli.command

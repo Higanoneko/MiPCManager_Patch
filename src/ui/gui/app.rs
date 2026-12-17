@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 
 use anyhow::Result;
-use mipcmanager_patch::{devicelist, elevate, i18n, ops};
+use mipcplus::{devicelist, elevate, i18n, ops};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ slint::include_modules!();
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("MiPCM_GUI 仅支持 Windows。");
+    eprintln!("MIPCPlus_GUI 仅支持 Windows。");
 }
 
 #[cfg(windows)]
