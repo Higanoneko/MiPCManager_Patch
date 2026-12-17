@@ -120,7 +120,9 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 [扩展工程](midrop/README.md)为 Windows 11 x64 提供文件、文件夹右键命令和 `StorageItems` 分享目标。它和 CLI、GUI 分开构建，最后作为内嵌资源一起交付。[客户端探测](src/patches/midrop/client.rs)区分旧机型的目录、独立互联和 6.0 的 `MiSmartShare` 组件。程序按用户选择发起一次分享，不运行常驻服务。
 
-[部署层](src/patches/midrop/deploy.rs)通过 [Windows 包管理接口](src/infra/appx.rs)只管理当前用户已知名称和发布者的扩展。正式包交给 Windows 检查签名，开发版在独立目录注册清单，撤销前核对身份和路径，撤销后核对文件摘要。旧版 MiDrop Ext 和小米自带的原生菜单都不归该撤销操作管理。
+[证书信任](src/infra/certificate.rs)和[扩展部署](src/patches/midrop/deploy.rs)是独立操作。三端共用[确认计划](src/ops/midrop.rs)，展示发布者、有效期、SHA-256 和整机影响。确认后重新核对指纹与自签名，仅将内嵌的代码签名公钥证书添加到 `LocalMachine\TrustedPeople`，不替换现有证书。写入后重新打开证书库，逐字节对照 DER 并检查 Windows 证书链。用户取消时不写入任何内容。
+
+应用前重新检查签名人的信任状态，验证通过才创建临时目录写入 MSIX。由 [Windows 包管理接口](src/infra/appx.rs)执行最终的包签名检查与当前用户注册。旧开发注册仅保留按目录和摘要回执清理的能力。还原不删除整机证书，不影响旧版 MiDrop Ext 或小米自带的原生菜单。
 
 ## 安装与卸载
 
@@ -150,7 +152,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 - [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MiPCM_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
 - 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。
 
-直接运行 `cargo build` 可以单独开发前端，未提供内嵌资源的构建只提供扩展状态和还原。[Build.ps1](midrop/Build.ps1) 默认使用开发注册。PowerShell 7 下的 `-SelfSigned` 同时生成独立扩展和整合版，并内嵌公钥证书以供应用前核对。已有受信任签名的包可使用 `-SignedMsix`。各自的注册条件见[扩展说明](midrop/README.md)。
+直接运行 `cargo build` 可以单独开发前端，未提供内嵌资源的构建只提供扩展状态和还原。PowerShell 7 下的 [Build.ps1](midrop/Build.ps1) 默认复用本地签名材料，只生成整合版。扩展内容未变且原包通过校验时无需重新签名。首次创建新身份需要显式指定 `-InitializeSigning`。已有签名包可用 `-SignedMsix`。构建时[校验包内容](midrop/Verify.ps1)，由 [build.rs](build.rs) 从实际签名中提取公钥证书，计算证书和 MSIX 的联合摘要。信任和部署前均会复核摘要。密钥保管、构建参数和 CI 配置见[扩展说明](midrop/README.md)。
 
 6.0.2.47 已用临时副本验证控制中心、设置页、鼠标快捷键的组合及还原。额外测试通过 `MIPCM_SETTINGS_FIXTURE` 指定版本目录、`MIPCM_HOTKEY_FIXTURE` 指定 `main.js`。合成行为测试需要 Node.js。实机验收仍需分别检查设置开关、文件传输、剪贴板双向传输、服务运行状态及还原效果。6.0.0.39 的实机结果和 6.0.2.30 的离线记录来自 Gosoki 上游。
 

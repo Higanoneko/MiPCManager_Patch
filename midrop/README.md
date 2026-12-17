@@ -8,7 +8,7 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 | --- | --- | --- |
 | 小米的 `MiDropShellExt.dll` | 电脑管家的原生 Explorer 发送命令 | 小米安装器。6.0.2.47 的安装配置将它列在 `MiSmartShare` 下 |
 | [旧版 MiDrop Ext](https://github.com/Higanoneko/MiDropShellExtForWindows11/tree/efa8195f3978ce969ed047ddd2a809273c63f15e) | 独立的 Windows 11 分享扩展，包名为 `5f71dad9-3e77-4ada-9fad-12c2e761288f` | 系统设置或 `uninstall msix` |
-| 此目录中的 Rust 实现 | 新菜单与文件分享目标，包名为 `Higanoneko.MiPCM.MiDropExt` | 3.0 的 `midrop status`、`midrop apply`、`midrop revert` |
+| 此目录中的 Rust 实现 | 新菜单与文件分享目标，包名为 `Higanoneko.MiPCM.MiDropExt` | 3.0 的 `midrop status`、`midrop trust`、`midrop apply`、`midrop revert` |
 
 旧版扩展已安装时会阻止重复注册。确认要迁移后再单独卸载旧版。内嵌版不接管小米的 DLL、旧版的目录、证书或包身份。它只做小米互传，不包含华为或荣耀的扩展。
 
@@ -20,50 +20,58 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 4. 原生文件和文件夹处理器均匹配时，普通用户进程将选择还原成 `IShellItemArray`，调用[小米已注册的命令](src/dispatch.rs)。若客户端明确禁用命令或已调用过发送，不再走第二条路径。没有对应命令的旧版使用[兼容消息](src/dispatch/compatibility.rs)，核对接收窗口所属程序的完整路径，必要时启动客户端并限时等待。命令已交接只代表发送请求已经交给客户端。
 5. 兼容约定参考 cnbluefire 的 [XiaomiPcManagerHelper.cs](https://github.com/Higanoneko/MiDropShellExtForWindows11/blob/efa8195f3978ce969ed047ddd2a809273c63f15e/src/MiDrop.Core/XiaomiPcManagerHelper.cs)，保留了 [MIT 声明](NOTICE.txt)。
 
-## 构建和注册
+## 安装与还原
 
-在仓库根目录使用 Windows x64、MSVC、稳定版 Rust 和 Windows 11 SDK。
+3.0 只分发内嵌扩展的主工具。GUI 和 CLI 各自携带完整的签名 MSIX 和对应公钥证书，任选一个即可。工具不会从工作目录读取或导入外部证书。完整步骤见[安装说明](Install.zh-CN.txt)。
+
+1. 在「小米互传」中选择「状态」或运行 `midrop status`。先核对软件来源和签名证书的 SHA-256 指纹。从使用一次性证书的旧版升级时，需要重新核对指纹。
+2. 自签名版本选择「安装证书」并再次确认。终端界面必须完整显示确认信息后才能按 Y。命令行运行 `midrop trust`，需要交互式输入 `y`，不能用参数或管道跳过确认。此操作只安装证书。
+3. 确认信任后选择「应用」或运行 `midrop apply`。只有签名校验通过才会临时写出 MSIX，交由 Windows 为当前用户注册。无需开发者模式。若菜单未刷新，请手动重启资源管理器或重新登录。
+4. 选择「还原」或运行 `midrop revert`。旧开发版遗留文件只按安装回执清理，保留其他内容。切换不同版本时，如提示已注册其他版本，请先还原再应用。使用同一证书时无需重复信任。
+
+按 [Microsoft 的自签名包要求](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing)，工具只向本地计算机「受信任的人」添加该张公钥证书。信任会影响所有用户，同证书签名的其他应用也可能受信任。证书仅用于代码签名，不具有 CA 资格，不会加入根证书库。还原扩展会保留此证书。确认所有用户都不再使用后，可在 `certlm.msc` 中核对并移除它。
+
+## 构建整合版
+
+需要 Windows x64、MSVC、稳定版 Rust、PowerShell 7 和 Windows 11 SDK。以下命令从仓库根目录运行。
 
 ```powershell
-# 先用 SDK 校验清单，再把扩展编进两个前端
-.\midrop\Build.ps1
-
-# 只生成扩展和供签名的 target\midrop\MiDropExt.msix
-.\midrop\Build.ps1 -ExtensionOnly
-
-# PowerShell 7，本地自签 Release，同时生成独立扩展和内嵌扩展的主程序
+# 正常发版，复用已有签名身份
 .\midrop\Build.ps1 -SelfSigned
 
-# 仅生成本地自签扩展，无需编译 CLI 和 GUI
-.\midrop\Build.ps1 -SelfSigned -ExtensionOnly
+# 仅新发布者首次初始化，在仓库之外指定自己的专用目录
+.\midrop\Build.ps1 -InitializeSigning -SigningDirectory 'D:\Signing\MiPCM'
 
-# 使用已单独签名并受本机信任、清单与源码一致的包
-.\midrop\Build.ps1 -SignedMsix '.\signed\MiDropExt.msix'
+# 继续使用自定义目录
+.\midrop\Build.ps1 -SigningDirectory 'D:\Signing\MiPCM'
+
+# 已在其他机器完成签名，构建机只需要包和对应公钥证书
+.\midrop\Build.ps1 -SignedMsix '.\signed\MiDropExt.msix' -PublicCertificate '.\signed\MiDropExt.cer'
 ```
 
-- 开发构建使用 [Windows 开发注册](https://learn.microsoft.com/windows/apps/dev-tools/winapp-cli/security)。系统需要已启用开发者模式。文件保存在当前用户的 `%LOCALAPPDATA%\Higanoneko.MiPCM.MiDropExt`，期间应保留这个目录。还原先注销，再按 SHA-256 回执清理本工具的文件，保留目录下的其他内容。
-- 正式分发需使用受信任的 MSIX 签名。发布者应与清单一致。工具不导入根证书或更改系统策略。Git 提交签名与应用包签名彼此独立。[Windows 的未签名测试包](https://learn.microsoft.com/windows/msix/package/unsigned-package)涉及所有用户，本工具不使用该安装路径。
-- 安装和还原只处理当前用户，不强制结束资源管理器。如果菜单尚未更新，请手动重启资源管理器或重新登录。管家升级后再次发送时会重新定位客户端。开发文件被修改时先核对状态，勿使用其他版本的文件覆盖。
-- 单独运行 `cargo build` 不会递归编译辅助程序。调试已有开发布局可先设置 `$env:MIPCM_MIDROP_PAYLOAD=(Resolve-Path 'target/midrop/layout').Path`，再运行 `cargo run --locked --bin MiPCM_CLI -- midrop status`。
+- [构建脚本](Build.ps1)默认复用 `D:\WorkFiles\AppSignature\Windows` 下的 `MiDropExt.cer` 和 `MiDropExt.pfx.dpapi`。缺失或不匹配时会停止，显式初始化也不会覆盖现有文件。已由 Windows 信任的公信签名包可省略 `-PublicCertificate`。
+- [本地签名脚本](LocalRelease.ps1)用 RSA 4096 和 SHA-256，只签署 MSIX，主工具 EXE 本身未签名。有效期至 3001-01-01 07:59:59 UTC，这是本机 Windows SDK 10.0.28000.0 的 SignTool 实测可接受的最晚时间。没有使用时间戳。签名、证书和六个输入均通过校验时复用原包，无需打开私钥。内容变化时自动重新打包签名，证书指纹保持不变。
+- 新目录仅授权创建账户访问。私钥通过 [Windows DPAPI CurrentUser](https://learn.microsoft.com/dotnet/api/system.security.cryptography.dataprotectionscope) 加密保存，签名时临时打开密钥容器。请保护原 Windows 账户及其 DPAPI 恢复材料，仅复制加密文件不能保证换机或重装后仍能使用。切勿把私钥、加密密钥文件或恢复材料放进仓库、发布包或日志。
+- [构建校验](Verify.ps1)核对清单、签名、代码签名用途、有效期和各文件的签名数据块。打包脚本还逐一比对原始输入。Cargo 只嵌入已验证的 MSIX 和从签名中取得的公钥证书。单独运行 `cargo build` 时默认不嵌入扩展，仍能检查状态和还原。
+- `target\midrop\` 是编译中间目录。发布物位于 `target\releases\MiPCM_Patch-<版本>-x64-<UTC 时间>\`，只有整合版 ZIP 和 SHA-256 文件。ZIP 随附的 `.cer` 仅供独立核验。
 
-### 本地自签 Release
+### 持续集成
 
-每次构建在 `target\midrop\release-<版本>-<UTC 时间>\` 生成独立目录。两种压缩包使用同一个 MSIX 和同一张证书，选择其中一个即可。
+[发布工作流](../.github/workflows/release.yml)在未配置 `MIPCM_RELEASE_RUNNER` 时仅在托管 Windows 环境生成临时测试身份，构建整合版并运行测试。它不会发布使用临时证书的程序。
 
-| 压缩包 | 使用方式 |
-| --- | --- |
-| `MiDropExt_v<版本>_x64.zip` | 解压后核对证书，再双击 `MiDropExt.msix` 安装 |
-| `MiPCM_Patch_v<版本>_x64.zip` | 在「小米互传」中查看状态、应用或还原。GUI 和 CLI 内嵌相同的自签 MSIX，两个主程序自身未签名 |
-
-[本地签名脚本](LocalRelease.ps1)使用 Windows SDK SignTool 和一次性的不可导出密钥，仅签署本次 MSIX。它核对签名、随包公钥证书与构建输入，释放临时密钥，给每个压缩包写入 SHA-256 清单。证书限代码签名，有效期一年，未添加时间戳。后续重新构建会生成不同证书。[Microsoft 的签名说明](https://learn.microsoft.com/windows/msix/package/signing-package-overview)列出了正式分发和时间戳方案。
-
-使用前按[安装说明](Install.zh-CN.txt)从可信来源核对 `MiDropExt.cer` 的 SHA-256。确认来源后，可由管理员手动将证书导入本地计算机的「受信任的人」。这会影响整台计算机上的所有用户。[Microsoft 安装排查说明](https://learn.microsoft.com/windows/msix/app-installer/troubleshoot-appinstaller-issues)说明了计算机证书存储的要求。工具只读核对完整证书，Windows 在部署时独立验证签名。此路径无需开启开发者模式。卸载扩展保留证书。
+需要自动发布时，使用隔离的受控 Windows 构建环境。将仓库变量 `MIPCM_RELEASE_RUNNER` 设为对应运行器标签。可在运行器环境中设置 `MIPCM_MIDROP_PAYLOAD` 和 `MIPCM_MIDROP_LOCAL_CERTIFICATE`，分别指向预先签名的 MSIX 和配套公钥证书，避免让运行器接触私钥。没有预签名输入时，工作流要求运行账户已有固定签名身份。正式发布只在 main 分支运行，上传内嵌扩展的两个 EXE 并在说明中列出自签名证书指纹。
 
 ## 验证
 
 ```powershell
 cargo test --locked -p mipcm-midrop
-cargo test --locked --lib -- midrop appx
+cargo test --locked --lib -- midrop appx certificate
+
+# 自签构建后，使用刚验证的包测试内存证书库和三端确认界面
+$env:MIPCM_MIDROP_PAYLOAD = (Resolve-Path 'target\midrop\MiDropExt.msix').Path
+$env:MIPCM_MIDROP_LOCAL_CERTIFICATE = 'D:\WorkFiles\AppSignature\Windows\MiDropExt.cer'
+cargo test --locked --workspace
+Remove-Item Env:MIPCM_MIDROP_PAYLOAD, Env:MIPCM_MIDROP_LOCAL_CERTIFICATE
 ```
 
 测试覆盖 COM 引用计数、Shell 选择、匿名管道、Windows 隐藏测试窗口、接收者身份、模拟包注册失败回滚及受控清理。下列兼容测试使用临时目录、模拟注册表和测试窗口，不向真实客户端发送文件。
