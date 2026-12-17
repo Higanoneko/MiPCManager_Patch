@@ -11,6 +11,7 @@ pub enum MiDropSupport {
     #[default]
     Hidden,
     Available,
+    Migrate,
     InvalidCertificate,
     NeedsCertificate,
     Legacy,
@@ -26,35 +27,44 @@ impl MiDropSupport {
             Self::InvalidCertificate => "patch.midrop.invalid",
             Self::NeedsCertificate => "patch.midrop.certificate",
             Self::Restore => "patch.midrop.restore",
+            Self::Migrate => "patch.midrop.migrate",
             Self::Hidden | Self::Available => "patch.midrop.desc",
         }
     }
 }
 
 pub(super) fn availability(status: &Status) -> MiDropSupport {
-    if status.installed.is_some() || status.pending_cleanup {
-        MiDropSupport::Restore
-    } else if !status.supported || status.client.is_none() {
-        MiDropSupport::Hidden
-    } else if status.legacy {
-        MiDropSupport::Legacy
-    } else {
-        match status.certificate.as_ref().map(|cert| &cert.trust) {
-            None => MiDropSupport::MissingPayload,
-            Some(Trust::NeedsConsent) => MiDropSupport::NeedsCertificate,
-            Some(Trust::Blocked(_)) => MiDropSupport::InvalidCertificate,
-            Some(Trust::Trusted) => MiDropSupport::Available,
-        }
+    use MiDropSupport::*;
+    let migrating = status.previous.is_some();
+    // 新包已注册但旧包清理失败时，仍需提供「迁移」以便安全重试。
+    if status.pending_cleanup || (status.installed.is_some() && (!migrating || !status.healthy)) {
+        return Restore;
+    }
+    if !status.supported || status.client.is_none() {
+        return if migrating { Restore } else { Hidden };
+    }
+    if status.legacy {
+        return Legacy;
+    }
+    match status.certificate.as_ref().map(|cert| &cert.trust) {
+        None if migrating => Restore,
+        None => MissingPayload,
+        Some(Trust::NeedsConsent) => NeedsCertificate,
+        Some(Trust::Blocked(_)) => InvalidCertificate,
+        Some(Trust::Trusted) if migrating => Migrate,
+        Some(Trust::Trusted) => Available,
     }
 }
 
 fn summary(status: &Status) -> String {
     let state = match availability(status) {
-        MiDropSupport::Restore if status.pending_cleanup => "包已移除，请再次还原清理开发文件",
+        MiDropSupport::Restore if status.pending_cleanup => "请先还原 MiPCM 开发版",
+        MiDropSupport::Restore if status.installed.is_none() => "已安装 MiPCM，可还原",
         MiDropSupport::Restore if !status.healthy => "文件异常或版本不同，请先还原",
         MiDropSupport::Restore => "已注册",
         MiDropSupport::Legacy => "已安装旧版，请先在卸载区单独移除",
         MiDropSupport::Available => "未应用",
+        MiDropSupport::Migrate => "可将 MiPCM 的互传入口迁移到 MIPCPlus",
         MiDropSupport::MissingPayload => "当前构建未内嵌扩展",
         MiDropSupport::InvalidCertificate => "签名证书验证失败，请查看状态",
         MiDropSupport::NeedsCertificate => "需核对指纹并安装内嵌证书",
@@ -95,6 +105,11 @@ pub fn midrop_status() -> Result<Vec<String>> {
     }
     if let Some(version) = status.installed {
         lines.push(format!("  当前用户的扩展版本：{version}"));
+    }
+    if let Some(version) = status.previous {
+        lines.push(format!(
+            "  MiPCM 互传扩展：{version}。迁移时先注册新版，再移除旧入口。"
+        ));
     }
     if status.legacy {
         lines.push("  检测到旧版 MiDrop Ext，本功能不会卸载它。".into());
@@ -189,9 +204,60 @@ pub fn apply_midrop() -> Result<Vec<String>> {
 pub fn revert_midrop() -> Result<Vec<String>> {
     operation(|| {
         Ok(if midrop::revert()? {
-            "✓ 已还原 MiDropExt，保留小米原生菜单和旧版扩展"
+            "✓ 已移除本工具添加的右键菜单和分享入口，小米自带菜单未改动"
         } else {
             "当前用户没有需要还原的 MiDropExt"
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use midrop::{Certificate, Client};
+
+    #[test]
+    fn migration_tracks_registration_trust_and_recovery_separately() {
+        use MiDropSupport::*;
+        let mut status = Status {
+            installed: None,
+            previous: Some("3.0.1.0".into()),
+            healthy: false,
+            legacy: false,
+            supported: true,
+            client: Some(Client {
+                launcher: "fixture".into(),
+                receivers: vec![],
+                native_menu: false,
+            }),
+            certificate: None,
+            pending_cleanup: false,
+        };
+        assert_eq!(availability(&status), Restore);
+        status.certificate = Some(Certificate {
+            sha256: String::new(),
+            expires: "2099-01-01",
+            self_signed: true,
+            trust: Trust::NeedsConsent,
+        });
+        assert_eq!(availability(&status), NeedsCertificate);
+        status.certificate.as_mut().unwrap().trust = Trust::Trusted;
+        assert_eq!(availability(&status), Migrate);
+        status.legacy = true;
+        assert_eq!(availability(&status), Legacy);
+        status.legacy = false;
+        status.installed = Some(concat!(env!("CARGO_PKG_VERSION"), ".0").into());
+        assert_eq!(availability(&status), Restore);
+        status.healthy = true;
+        assert_eq!(availability(&status), Migrate);
+        status.pending_cleanup = true;
+        assert_eq!(availability(&status), Restore);
+        status.pending_cleanup = false;
+        status.client = None;
+        assert_eq!(availability(&status), Restore);
+        status.installed = None;
+        assert_eq!(availability(&status), Restore);
+        status.previous = None;
+        assert_eq!(availability(&status), Hidden);
+    }
 }

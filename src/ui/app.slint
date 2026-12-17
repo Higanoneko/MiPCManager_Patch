@@ -37,6 +37,7 @@ export component AppWindow inherits Window {
     in-out property <bool> control-center-supported: false;
     in property <bool> midrop-visible;
     in property <bool> midrop-apply-enabled;
+    in property <bool> midrop-migrate;
     in property <bool> midrop-trust-enabled;
     in property <bool> midrop-revert-enabled;
     in property <string> midrop-hint;
@@ -450,7 +451,7 @@ export component AppWindow inherits Window {
                                         height: 30px;
                                         width: 80px;
                                         primary: true;
-                                        text: root.tr("btn.apply");
+                                        text: root.tr(root.midrop-migrate ? "btn.midrop.migrate" : "btn.apply");
                                         enabled: !root.busy;
                                         clicked => { root.apply-midrop(); }
                                     }

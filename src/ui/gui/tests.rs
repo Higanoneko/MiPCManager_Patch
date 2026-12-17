@@ -158,6 +158,17 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(app.get_confirm_desc().is_empty());
         app.set_restart_continuity(false);
         app.set_logon_guard(false);
+        features.midrop = ops::MiDropSupport::Migrate;
+        show_status(
+            &app,
+            ops::InstallationStatus {
+                features,
+                ..Default::default()
+            },
+        );
+        assert!(app.get_midrop_migrate() && app.get_midrop_apply_enabled());
+        assert!(!app.get_midrop_trust_enabled() && !app.get_midrop_revert_enabled());
+        snapshot(&app, &format!("migrate-{name}"));
         features.device = ops::DeviceSupport::RestoreOnly;
         features.midrop = ops::MiDropSupport::Restore;
         show_status(
@@ -168,6 +179,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             },
         );
         assert!(app.get_legacy_device_restore());
+        assert!(!app.get_midrop_migrate());
         assert!(app.get_midrop_revert_enabled() && !app.get_midrop_apply_enabled());
         assert!(!app.get_midrop_trust_enabled());
         assert!(!app.get_restart_continuity() && !app.get_logon_guard());

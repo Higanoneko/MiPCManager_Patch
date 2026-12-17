@@ -1,7 +1,7 @@
 //! 只管理本工具的包身份。旧版另有卸载入口，厂商 DLL 与菜单注册原样保留。
 use super::{
     Certificate, Status, Trust, detect_client,
-    payload::{self, EMBEDDED, MANIFEST, Payload},
+    payload::{self, EMBEDDED, Payload},
 };
 use crate::{
     infra::{
@@ -16,14 +16,17 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const NAME: &str = "Higanoneko.MiPCM.MiDropExt";
+const NAME: &str = "Higanoneko.MIPCPlus.MiDropExt";
+const PREVIOUS: &str = "Higanoneko.MiPCM.MiDropExt";
 const PUBLISHER: &str = "CN=Higanoneko";
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".0");
 const LEGACY: &str = "5f71dad9-3e77-4ada-9fad-12c2e761288f";
+// 保持与改名前的进程互斥，避免两代工具同时改注册。
 const LOCK: &str = r"Local\MiPCM.MiDropExt.Deployment";
 
 trait Host {
     fn package(&self) -> Result<Option<Package>>;
+    fn previous(&self) -> Result<Option<Package>>;
     fn trusted(&self, payload: Payload) -> Result<bool>;
     fn install(&self, path: &Path) -> Result<()>;
     fn remove(&self, full_name: &str) -> Result<()>;
@@ -32,6 +35,9 @@ trait Host {
 impl Host for Packages {
     fn package(&self) -> Result<Option<Package>> {
         self.query(NAME, PUBLISHER)
+    }
+    fn previous(&self) -> Result<Option<Package>> {
+        self.query(PREVIOUS, PUBLISHER)
     }
     fn trusted(&self, payload: Payload) -> Result<bool> {
         trusted_signer(payload.der, payload.self_signed)
@@ -44,12 +50,12 @@ impl Host for Packages {
     }
 }
 
-fn root() -> Result<PathBuf> {
+fn previous_root() -> Result<PathBuf> {
     let dir = PathBuf::from(
         std::env::var_os("LOCALAPPDATA").context("未找到当前用户的本地应用数据目录")?,
     );
     ensure!(dir.is_absolute() && dir.is_dir(), "无效的本地应用数据目录");
-    Ok(dir.join(NAME))
+    Ok(dir.join(PREVIOUS))
 }
 
 fn supported() -> Result<bool> {
@@ -108,31 +114,29 @@ pub(crate) fn trust_certificate(confirmed_sha256: &str) -> Result<PatchOutcome> 
 
 fn inspect(host: &Packages, root: &Path) -> Result<Status> {
     let package = host.package()?;
+    let previous = host.previous()?;
     let legacy = host.query(LEGACY, "CN=cnbluefire")?.is_some();
-    let mut healthy = package
-        .as_ref()
-        .is_some_and(|item| item.healthy && (EMBEDDED.is_none() || same(item)));
-    if let Some(item) = &package
-        && item.development
-    {
-        healthy &= item.path == root && item.path.join(MANIFEST).is_file();
-    }
+    let healthy = package.as_ref().is_some_and(|item| {
+        !item.development && item.healthy && (EMBEDDED.is_none() || same(item))
+    });
     Ok(Status {
-        installed: package.as_ref().map(|item| item.version.clone()),
+        installed: package.map(|item| item.version),
+        previous: previous.as_ref().map(|item| item.version.clone()),
         healthy,
         legacy,
         supported: supported()?,
         client: detect_client(),
         certificate: certificate(),
-        pending_cleanup: package.is_none() && payload::pending(root)?,
+        pending_cleanup: previous.is_some_and(|p| p.development) || payload::pending(root)?,
     })
 }
 
 pub fn current_state() -> Result<Status> {
-    appx::with_manager(|host| inspect(host, &root()?))
+    appx::with_manager(|host| inspect(host, &previous_root()?))
 }
 
 fn preflight(status: &Status) -> Result<()> {
+    ensure!(!status.pending_cleanup, "请先还原 MiPCM 的开发版文件");
     ensure!(status.supported, "新版互传菜单需要 Windows 11 x64");
     ensure!(
         status.client.is_some(),
@@ -161,12 +165,21 @@ fn same(package: &Package) -> bool {
 }
 
 fn install(host: &dyn Host, status: &Status, payload: Option<Payload>) -> Result<PatchOutcome> {
-    if let Some(registered) = host.package()? {
+    let previous = host.previous()?;
+    ensure!(
+        previous.as_ref().map(|p| &p.version) == status.previous.as_ref()
+            && !previous.as_ref().is_some_and(|p| p.development),
+        "MiPCM 扩展已变化或为开发版，请刷新状态"
+    );
+    let current = host.package()?;
+    if let Some(registered) = &current {
         ensure!(
-            same(&registered) && registered.healthy && status.healthy,
+            same(registered) && registered.healthy && status.healthy,
             "已注册的 MiDropExt 与当前构建不同或文件不完整，请先还原后再应用"
         );
-        return Ok(PatchOutcome::AlreadyPatched);
+        if previous.is_none() {
+            return Ok(PatchOutcome::AlreadyPatched);
+        }
     }
     let payload = payload.context("未内嵌签名的 MiDropExt，请使用完整构建")?;
     preflight(status)?;
@@ -176,10 +189,12 @@ fn install(host: &dyn Host, status: &Status, payload: Option<Payload>) -> Result
         host.trusted(payload)?,
         "证书信任已变化，未释放 MiDropExt，请刷新后重试"
     );
-    let temporary = tempfile::tempdir()?;
-    let path = temporary.path().join("MiDropExt.msix");
-    write_file_atomic(&path, payload.msix)?;
-    host.install(&path)?;
+    if current.is_none() {
+        let temporary = tempfile::tempdir()?;
+        let path = temporary.path().join("MiDropExt.msix");
+        write_file_atomic(&path, payload.msix)?;
+        host.install(&path)?;
+    }
     let current = host
         .package()
         .context("无法复查扩展包，请先查看状态再重试")?
@@ -188,13 +203,23 @@ fn install(host: &dyn Host, status: &Status, payload: Option<Payload>) -> Result
         same(&current) && current.healthy,
         "注册结果不匹配，请先检查状态"
     );
+    // 新旧 CLSID 不同。先验证新入口，再移除同名同发布者的旧包。清理失败可直接重试。
+    if let Some(old) = previous {
+        ensure!(
+            host.previous()?.as_ref() == Some(&old),
+            "迁移期间 MiPCM 扩展已变化，请刷新后重试"
+        );
+        host.remove(&old.full_name)
+            .context("MIPCPlus 已注册，移除 MiPCM 失败，请再次迁移")?;
+        ensure!(host.previous()?.is_none(), "MiPCM 仍已注册，请再次迁移");
+    }
     Ok(PatchOutcome::Patched)
 }
 
 pub fn apply() -> Result<PatchOutcome> {
     appx::with_manager(|host| {
         lock::exclusive(LOCK, || {
-            let root = root()?;
+            let root = previous_root()?;
             let status = inspect(host, &root)?;
             install(host, &status, EMBEDDED)
         })
@@ -203,23 +228,31 @@ pub fn apply() -> Result<PatchOutcome> {
 
 fn remove(host: &dyn Host, root: &Path) -> Result<bool> {
     let installed = host.package()?;
-    if let Some(pkg) = &installed {
+    let previous = host.previous()?;
+    if let Some(old) = &previous {
         ensure!(
-            !pkg.development || pkg.path == root,
-            "同名开发包位于其他目录，未修改其注册"
+            !old.development || old.path == root,
+            "MiPCM 开发包位于其他目录，未修改其注册"
         );
+    }
+    if let Some(pkg) = &installed {
+        ensure!(!pkg.development, "未接管其他开发目录注册的 MIPCPlus");
         host.remove(&pkg.full_name)?;
         ensure!(
             host.package()?.is_none(),
             "Windows 仍注册着扩展，已保留文件"
         );
     }
+    if let Some(old) = &previous {
+        host.remove(&old.full_name)?;
+        ensure!(host.previous()?.is_none(), "MiPCM 仍已注册，已保留文件");
+    }
     let cleaned = payload::clean(root)?;
-    Ok(installed.is_some() || cleaned)
+    Ok(installed.is_some() || previous.is_some() || cleaned)
 }
 
 pub fn revert() -> Result<bool> {
-    appx::with_manager(|host| lock::exclusive(LOCK, || remove(host, &root()?)))
+    appx::with_manager(|host| lock::exclusive(LOCK, || remove(host, &previous_root()?)))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! 部署测试只使用内存包清单和独立临时目录。
 
 use super::*;
+use payload::MANIFEST;
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -17,8 +18,11 @@ const SIGNED: Payload = Payload {
 #[derive(Default)]
 struct Fake {
     installed: RefCell<Option<Package>>,
+    previous: RefCell<Option<Package>>,
     calls: Cell<usize>,
     fail_install: Cell<bool>,
+    unhealthy_install: Cell<bool>,
+    previous_changed: Cell<bool>,
     revoked: Cell<bool>,
     last_file: RefCell<PathBuf>,
     stuck: Cell<bool>,
@@ -27,6 +31,9 @@ struct Fake {
 impl Host for Fake {
     fn package(&self) -> Result<Option<Package>> {
         Ok(self.installed.borrow().clone())
+    }
+    fn previous(&self) -> Result<Option<Package>> {
+        Ok(self.previous.borrow().clone())
     }
     fn trusted(&self, payload: Payload) -> Result<bool> {
         Ok(!self.revoked.get() && payload.der == SIGNED.der)
@@ -42,16 +49,23 @@ impl Host for Fake {
             full_name: "owned package".into(),
             version: VERSION.into(),
             development: false,
-            healthy: true,
+            healthy: !self.unhealthy_install.get(),
             path: path.parent().unwrap().into(),
         }));
+        if self.previous_changed.get() {
+            self.previous.borrow_mut().as_mut().unwrap().full_name = "other package".into();
+        }
         Ok(())
     }
     fn remove(&self, name: &str) -> Result<()> {
-        assert_eq!(name, "owned package");
         self.calls.set(self.calls.get() + 1);
+        let package = match name {
+            "owned package" => &self.installed,
+            "MiPCM 3.0.1" => &self.previous,
+            _ => panic!("unexpected package removal: {name}"),
+        };
         if !self.stuck.get() {
-            self.installed.take();
+            package.take();
         }
         Ok(())
     }
@@ -60,6 +74,7 @@ impl Host for Fake {
 fn ready() -> Status {
     Status {
         installed: None,
+        previous: None,
         healthy: true,
         legacy: false,
         supported: true,
@@ -76,6 +91,68 @@ fn ready() -> Status {
             native_menu: false,
         }),
     }
+}
+
+fn previous_package() -> Package {
+    Package {
+        full_name: "MiPCM 3.0.1".into(),
+        version: "3.0.1.0".into(),
+        development: false,
+        healthy: true,
+        path: "old".into(),
+    }
+}
+
+#[test]
+fn migration_rechecks_both_identities_before_removing_anything() -> Result<()> {
+    let status = Status {
+        previous: Some(previous_package().version),
+        ..ready()
+    };
+    for unhealthy in [true, false] {
+        let host = Fake::default();
+        host.previous.replace(Some(previous_package()));
+        host.unhealthy_install.set(unhealthy);
+        host.previous_changed.set(!unhealthy);
+        assert!(install(&host, &status, Some(SIGNED)).is_err());
+        assert!(host.previous()?.is_some());
+        assert_eq!(host.calls.get(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn migration_keeps_mipcm_until_mipcplus_is_registered_and_can_retry_cleanup() -> Result<()> {
+    let host = Fake::default();
+    let previous = previous_package();
+    let status = Status {
+        previous: Some(previous.version.clone()),
+        ..ready()
+    };
+    host.previous.replace(Some(previous.clone()));
+    host.revoked.set(true);
+    assert!(install(&host, &status, Some(SIGNED)).is_err());
+    assert_eq!(host.calls.get(), 0);
+    host.revoked.set(false);
+    host.fail_install.set(true);
+    assert!(install(&host, &status, Some(SIGNED)).is_err());
+    assert_eq!(host.previous()?, Some(previous.clone()));
+    assert!(host.package()?.is_none());
+    host.fail_install.set(false);
+    host.stuck.set(true);
+    assert!(install(&host, &status, Some(SIGNED)).is_err());
+    assert_eq!(host.previous()?, Some(previous));
+    assert!(host.package()?.is_some());
+    host.stuck.set(false);
+    let before = host.calls.get();
+    assert_eq!(
+        install(&host, &status, Some(SIGNED))?,
+        PatchOutcome::Patched
+    );
+    assert_eq!(host.calls.get(), before + 1);
+    assert!(host.previous()?.is_none());
+    assert!(host.package()?.is_some());
+    Ok(())
 }
 
 #[test]
@@ -175,8 +252,8 @@ fn legacy_development_registration_can_only_be_restored_in_its_own_directory() -
     fs::write(root.join("MiDropShare.exe"), b"changed")?;
     fs::write(root.join("external"), b"preserve")?;
     let host = Fake::default();
-    host.installed.replace(Some(Package {
-        full_name: "owned package".into(),
+    host.previous.replace(Some(Package {
+        full_name: "MiPCM 3.0.1".into(),
         version: VERSION.into(),
         development: true,
         healthy: true,
@@ -217,6 +294,8 @@ fn sdk_manifest_binds_our_identity_and_never_reuses_the_legacy_class() {
         assert!(manifest.contains(part), "missing {part}");
     }
     assert!(!manifest.contains(LEGACY));
+    assert!(!manifest.contains(PREVIOUS));
+    assert!(!manifest.contains("FE7A00C0-855F-4EC5-8BA3-FA45810A0402"));
     assert!(
         !manifest
             .to_ascii_lowercase()

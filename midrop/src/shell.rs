@@ -33,7 +33,7 @@ use windows::{
     },
 };
 
-const CLSID: GUID = GUID::from_u128(0xfe7a00c0_855f_4ec5_8ba3_fa45810a0402);
+const CLSID: GUID = GUID::from_u128(0x0a4d891b_df01_4a96_9a3c_652afbb97a54);
 static OBJECTS: AtomicUsize = AtomicUsize::new(0);
 static LOCKS: AtomicUsize = AtomicUsize::new(0);
 

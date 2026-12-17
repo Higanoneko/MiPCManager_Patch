@@ -44,6 +44,8 @@ pub(crate) fn trust_certificate(_sha256: &str) -> Result<PatchOutcome> {
 #[derive(Debug)]
 pub struct Status {
     pub installed: Option<String>,
+    /// MiPCM Patch 3.0 测试版。与 cnbluefire 的独立扩展分开处理。
+    pub previous: Option<String>,
     pub healthy: bool,
     pub legacy: bool,
     pub supported: bool,

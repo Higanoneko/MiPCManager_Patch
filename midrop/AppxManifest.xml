@@ -6,10 +6,10 @@
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
     IgnorableNamespaces="com desktop4 desktop5 rescap uap">
-  <Identity Name="Higanoneko.MiPCM.MiDropExt" Publisher="CN=Higanoneko"
+  <Identity Name="Higanoneko.MIPCPlus.MiDropExt" Publisher="CN=Higanoneko"
             Version="3.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>MiDropExt · 小米互传</DisplayName>
+    <DisplayName>MIPCPlus · 小米互传</DisplayName>
     <PublisherDisplayName>Higanoneko</PublisherDisplayName>
     <Logo>Logo.png</Logo>
   </Properties>
@@ -28,18 +28,18 @@
       <Extensions>
         <com:Extension Category="windows.comServer">
           <com:ComServer>
-            <com:SurrogateServer DisplayName="MiPCM MiDropExt">
-              <com:Class Id="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" Path="mipcplus_midrop.dll" ThreadingModel="STA" />
+            <com:SurrogateServer DisplayName="MIPCPlus MiDropExt">
+              <com:Class Id="0A4D891B-DF01-4A96-9A3C-652AFBB97A54" Path="mipcplus_midrop.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
             <desktop4:ItemType Type="*">
-              <desktop4:Verb Id="MiPCMShare" Clsid="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" />
+              <desktop4:Verb Id="MIPCPlusShare" Clsid="0A4D891B-DF01-4A96-9A3C-652AFBB97A54" />
             </desktop4:ItemType>
             <desktop5:ItemType Type="Directory">
-              <desktop5:Verb Id="MiPCMShare" Clsid="FE7A00C0-855F-4EC5-8BA3-FA45810A0402" />
+              <desktop5:Verb Id="MIPCPlusShare" Clsid="0A4D891B-DF01-4A96-9A3C-652AFBB97A54" />
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>

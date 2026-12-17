@@ -76,7 +76,9 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_control_center_supported(features.control_center);
     app.set_midrop_visible(features.midrop != ops::MiDropSupport::Hidden);
     app.set_midrop_trust_enabled(features.midrop == ops::MiDropSupport::NeedsCertificate);
-    app.set_midrop_apply_enabled(features.midrop == ops::MiDropSupport::Available);
+    let migrate = features.midrop == ops::MiDropSupport::Migrate;
+    app.set_midrop_migrate(migrate);
+    app.set_midrop_apply_enabled(migrate || features.midrop == ops::MiDropSupport::Available);
     app.set_midrop_revert_enabled(features.midrop == ops::MiDropSupport::Restore);
     app.set_midrop_hint(app.invoke_tr(features.midrop.hint_key().into()));
     app.set_camera_supported(features.camera);

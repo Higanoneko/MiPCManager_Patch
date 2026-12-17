@@ -147,6 +147,9 @@ impl PatchRow {
                     ops::MiDropSupport::Available => {
                         buttons.push(i18n::tr("btn.apply", lang).to_owned())
                     }
+                    ops::MiDropSupport::Migrate => {
+                        buttons.push(i18n::tr("btn.midrop.migrate", lang).to_owned())
+                    }
                     ops::MiDropSupport::Restore => {
                         buttons.push(i18n::tr("btn.revert", lang).to_owned())
                     }
@@ -187,7 +190,7 @@ impl PatchRow {
                 }
                 app.log_offset = 0;
             }
-            (PatchRow::Midrop(ops::MiDropSupport::Available), 1) => {
+            (PatchRow::Midrop(ops::MiDropSupport::Available | ops::MiDropSupport::Migrate), 1) => {
                 app.start_operation(i18n::tr("op.midrop.apply", lang).into(), ops::apply_midrop)
             }
             (PatchRow::Midrop(ops::MiDropSupport::Restore), 1) => app.start_operation(
@@ -1067,6 +1070,7 @@ mod tests {
         use ops::MiDropSupport::*;
         for support in [
             Available,
+            Migrate,
             Restore,
             Legacy,
             InvalidCertificate,
@@ -1085,6 +1089,7 @@ mod tests {
                 labels.get(1).map(String::as_str),
                 match support {
                     Available => Some("应用"),
+                    Migrate => Some("迁移"),
                     NeedsCertificate => Some("安装证书"),
                     Restore => Some("还原"),
                     _ => None,
