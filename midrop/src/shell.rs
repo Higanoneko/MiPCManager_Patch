@@ -228,7 +228,7 @@ mod tests {
     };
 
     #[test]
-    fn com_factory_owns_references_and_accepts_real_shell_items() -> Result<()> {
+    fn com_factory_owns_references_and_accepts_real_shell_items() -> anyhow::Result<()> {
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
             assert_eq!(DllCanUnloadNow(), S_OK);
@@ -248,15 +248,19 @@ mod tests {
             assert_eq!(DllCanUnloadNow(), S_FALSE);
             assert_eq!(command.GetCanonicalName()?, CLSID);
             assert_eq!(command.GetState(None, false)?, ECS_HIDDEN.0 as u32);
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir()?;
             let file = dir.path().join("中文 & (test).txt");
-            std::fs::write(&file, []).unwrap();
+            std::fs::write(&file, [])?;
             for path in [dir.path(), file.as_path()] {
                 let item: IShellItem =
                     SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
                 let array: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
                 assert_eq!(command.GetState(&array, false)?, ECS_ENABLED.0 as u32);
-                assert_eq!(selection(&array)?.paths().next().unwrap(), path);
+                // Windows Shell 会把临时目录的 8.3 短名（如 RUNNER~1）展开为长名。
+                let selected = selection(&array)?;
+                let mut items = selected.paths();
+                assert_eq!(items.next().unwrap().canonicalize()?, path.canonicalize()?);
+                assert!(items.next().is_none());
                 for value in [command.GetTitle(&array)?, command.GetIcon(&array)?] {
                     assert!(!value.as_wide().is_empty());
                     CoTaskMemFree(Some(value.as_ptr().cast()));

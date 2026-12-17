@@ -67,7 +67,12 @@ fn main() -> anyhow::Result<()> {
     };
     if std::env::args_os().nth(1).as_deref() == Some("--selection".as_ref()) {
         let selected = Selection::read_from(std::io::stdin().lock())?;
-        ensure!(selected.paths().collect::<Vec<_>>() == samples(dir));
+        // Shell 可能将子进程所在目录的短名展开。仍逐项验证数量、顺序和目录。
+        let paths = selected
+            .paths()
+            .map(|path| path.canonicalize())
+            .collect::<std::io::Result<Vec<_>>>()?;
+        ensure!(paths == samples(&dir.canonicalize()?));
         fs::write(dir.join("received"), b"ok")?;
         return Ok(());
     }
@@ -123,7 +128,7 @@ fn main() -> anyhow::Result<()> {
             ensure!(!value.is_null());
             let location = std::ffi::OsString::from_wide(value.as_wide());
             CoTaskMemFree(Some(value.as_ptr().cast()));
-            ensure!(std::path::Path::new(&location) == temp.path().join("MiDrop.ico"));
+            ensure!(fs::canonicalize(&location)? == temp.path().join("MiDrop.ico").canonicalize()?);
             ensure!(
                 find_bytes(
                     &fs::read(location)?,

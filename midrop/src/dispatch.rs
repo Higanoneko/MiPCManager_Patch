@@ -119,7 +119,7 @@ mod tests {
                     .GetDisplayName(SIGDN_FILESYSPATH)?;
                 let actual = PathBuf::from(OsString::from_wide(name.as_wide()));
                 CoTaskMemFree(Some(name.as_ptr().cast()));
-                assert_eq!(actual, expected);
+                assert_eq!(actual.canonicalize()?, expected.canonicalize()?);
             }
             drop(array);
             CoUninitialize();
