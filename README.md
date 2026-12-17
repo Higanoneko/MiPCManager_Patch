@@ -1,3 +1,5 @@
+![Banner](assets/MiPCPlus_Banner.png)
+
 # MIPCPlus
 
 小米电脑管家与小米互联互通增强工具。支持 Windows 上的跨设备互联、小米互传、超级小爱安装和维护。可以使用图形界面、终端菜单或命令行。
