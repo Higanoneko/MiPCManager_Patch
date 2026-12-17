@@ -1,14 +1,14 @@
-![Header](assets/MiPCMPatcher.png)
+# MIPCPlus
 
-# MiPCM Patch 3.0
+小米电脑管家与小米互联互通增强工具。支持 Windows 上的跨设备互联、小米互传、超级小爱安装和维护。可以使用图形界面、终端菜单或命令行。
 
-在 Windows 上为小米电脑管家、小米互联和超级小爱提供功能增强、安装辅助与还原。可以使用独立的图形界面，也可以用命令行或终端菜单。
+[下载最新版](https://github.com/Higanoneko/MIPCPlus/releases/latest) · [构建状态](https://github.com/Higanoneko/MIPCPlus/actions/workflows/release.yml) · [技术说明](TechnicalIntroduce.md) · [2.0 归档](https://github.com/Higanoneko/MIPCPlus/tree/archive/2.0)
 
 **小米电脑管家 6.0 的「功能解锁」覆盖控制中心和设置页，保留真实机型。** 驱动、性能调整仍随设备显示。「互联地区」「局域网互联」和「小米互传」各自独立，可以单独应用和还原。
 
-> 本页描述 `3.0` 开发分支。[Releases](../../releases) 中的 2.x 版本没有下文的 `control-center` 命令。自行构建见[技术说明](TechnicalIntroduce.md#构建与测试)。
+原项目 `MiPCManager_Patch` 从 3.0 起更名为 MIPCPlus，主线位于 `main`。旧版恢复记录和 `.orig.bak` 备份可继续使用。升级前请阅读[迁移说明](#从-2x-或其他工具迁移)。
 
-![6.0 图形界面预览，使用模拟安装信息](assets/MiPCM_GUI_3.png)
+![6.0 图形界面预览，使用模拟安装信息](assets/MIPCPlus_GUI_3.png)
 
 *上图使用模拟的 6.0.2.47 安装信息，展示未应用时的界面。*
 
@@ -29,26 +29,28 @@
 
 ## 快速开始
 
-1. 保存正在处理的工作，打开 `MiPCM_GUI.exe`，先查看左侧的安装位置和状态。发布构建包含管理员清单，Windows 可能显示 UAC 提示。
+1. 下载并解压 Release 中的 Windows x64 整合包。保存正在处理的工作，打开 `MIPCPlus_GUI.exe`，先查看左侧的安装位置和状态。发布构建包含管理员清单，Windows 可能显示 UAC 提示。
 2. 选择需要的操作。地区示例为 `CN`、`JP`、`US`，默认值为 `CN`。两端地区一致时通常无需应用地区覆盖。
 3. 等待操作结束，查看日志。操作中窗口会阻止关闭，请在结束后再次关闭。如果想撤销，使用同一行的「还原」。操作可能关闭相关进程，按日志提示重新打开应用。
 
-无参数运行 `MiPCM_CLI.exe` 进入终端菜单。用方向键选中项目和按钮，按 `Enter` 执行。在互联地区行按 `C` 编辑地区，`S` 查看状态，`R` 刷新，`Q` 退出。
+无参数运行 `MIPCPlus_CLI.exe` 进入终端菜单。用方向键选中项目和按钮，按 `Enter` 执行。在互联地区行按 `C` 编辑地区，`S` 查看状态，`R` 刷新，`Q` 退出。
+
+下载后可用 `Get-FileHash .\MIPCPlus_v*_x64.zip -Algorithm SHA256` 核对发布页上的整包摘要。两个主程序自身未签名，内嵌的互传扩展单独签名。只使用其他功能时无需安装证书。
 
 ### 电脑管家 6.0 命令
 
 以下 PowerShell 示例可以按需单独执行。`status` 只读，`apply` 应用，`revert` 还原。
 
 ```powershell
-.\MiPCM_CLI.exe status
-.\MiPCM_CLI.exe control-center status
-.\MiPCM_CLI.exe control-center apply
-.\MiPCM_CLI.exe locale status
-.\MiPCM_CLI.exe locale apply --region CN
+.\MIPCPlus_CLI.exe status
+.\MIPCPlus_CLI.exe control-center status
+.\MIPCPlus_CLI.exe control-center apply
+.\MIPCPlus_CLI.exe locale status
+.\MIPCPlus_CLI.exe locale apply --region CN
 
 # 需要撤销时选择对应的命令
-.\MiPCM_CLI.exe locale revert
-.\MiPCM_CLI.exe control-center revert
+.\MIPCPlus_CLI.exe locale revert
+.\MIPCPlus_CLI.exe control-center revert
 ```
 
 `control-center status` 分开统计控制中心 DLL 和设置页 `main.js`。例如 `7/7` 加 `0/9` 表示七项控制中心判断已应用，九组设置页入口尚未处理。这种情况下可直接再应用一次「功能解锁」，无需先撤销已有的七项补丁。数量随版本而异。
@@ -59,8 +61,8 @@
 
 ```powershell
 $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
-.\MiPCM_CLI.exe control-center status --dll "$version\XiaomiPCManager.dll"
-.\MiPCM_CLI.exe locale status --dll "$version\MiSmartShare\micont_rtm.dll"
+.\MIPCPlus_CLI.exe control-center status --dll "$version\XiaomiPCManager.dll"
+.\MIPCPlus_CLI.exe locale status --dll "$version\MiSmartShare\micont_rtm.dll"
 ```
 
 - `--no-kill` 跳过自动关闭进程和停止服务。文件仍被占用时，请先手动关闭相关应用。
@@ -72,12 +74,12 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 完整构建把 MiDropExt 嵌入 CLI 和 GUI。文件或文件夹可通过 Windows 11 新版右键菜单「使用小米互传发送」或系统分享面板「小米互传」交给本机客户端。选择目标设备和确认传输仍在小米软件中完成。扩展只处理有本地路径的文件和文件夹，支持多选。
 
 ```powershell
-.\MiPCM_CLI.exe midrop status
-.\MiPCM_CLI.exe midrop trust
-.\MiPCM_CLI.exe midrop apply
+.\MIPCPlus_CLI.exe midrop status
+.\MIPCPlus_CLI.exe midrop trust
+.\MIPCPlus_CLI.exe midrop apply
 
 # 仅在要移除当前用户的扩展时执行
-.\MiPCM_CLI.exe midrop revert
+.\MIPCPlus_CLI.exe midrop revert
 ```
 
 首次使用自签整合版时，在「小米互传」选择「安装证书」。请先核对可信发布渠道的 SHA-256 指纹，再点「确认信任」。终端界面需按 Y，命令行需在交互式终端运行 `midrop trust` 并输入 `y`。不确定时请取消。
@@ -85,7 +87,8 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 - **信任范围**为本地计算机的「受信任的人」，需要管理员权限，影响所有用户。同一证书签名的其他应用也可能受信任。工具只导入内嵌的公钥证书，不从旁边的文件读取证书，也不向根证书库写入。详见[安装说明](midrop/Install.zh-CN.txt)。
 - **应用扩展**是单独的操作。确认信任后再点「应用」，仅为当前用户注册。未通过签名检查前不释放扩展文件，开启开发者模式也不会跳过检查。后续使用相同签名证书的版本无需重复信任。
 - **还原**会保留整机证书。若所有用户均不再需要，可在 `certlm.msc` 核对证书后手动移除。工具不会强制重启资源管理器。
-- **旧版扩展**和小米自带的 `MiDropShellExt.dll` 是两个组件。旧版 MiDrop Ext 已注册时，先确认是否需要迁移。只有「卸载旧版 MiDrop Ext」或 `uninstall msix` 会单独移除旧版并重启资源管理器。`midrop revert` 只还原 3.0 的扩展。
+- **从 MiPCM 3.0 测试版升级**时选择「迁移」，或运行 `midrop apply`。程序先注册并验证 MIPCPlus 的入口，再移除 MiPCM 的入口。遇到旧包清理失败，可以再次迁移。两版使用同一证书时无需重新信任。
+- **独立版 MiDrop Ext** 由 cnbluefire 开发，和小米自带的 `MiDropShellExt.dll` 分开管理。独立版已注册时，只有「卸载旧版 MiDrop Ext」或 `uninstall msix` 会单独移除它并重启资源管理器。`midrop revert` 只移除 MIPCPlus 和 MiPCM 注册的入口。
 - **客户端兼容**优先使用小米注册的发送命令。旧版缺少该命令时，使用原项目的兼容消息。4.x、5.x、自定义安装位置、PcContinuity 和 HyperConnect 已有路径测试，实际发送仍需对应客户端支持。详见[实现和验证说明](midrop/README.md)。
 
 ### 从 2.x 或其他工具迁移
@@ -99,27 +102,27 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 先确认手机和电脑已登录同一小米账号、网络可互通。若只有开机后无法发现手机，可先运行 `continuity status` 查看当前进程是否出现初始化超时。互联服务修复独立于地区、控制中心和机型，不会自动随这些功能启用。
 
 ```powershell
-.\MiPCM_CLI.exe continuity status
-.\MiPCM_CLI.exe continuity apply
-.\MiPCM_CLI.exe continuity apply --no-restart --no-logon-guard
-.\MiPCM_CLI.exe continuity revert
+.\MIPCPlus_CLI.exe continuity status
+.\MIPCPlus_CLI.exe continuity apply
+.\MIPCPlus_CLI.exe continuity apply --no-restart --no-logon-guard
+.\MIPCPlus_CLI.exe continuity revert
 ```
 
 上面两条应用命令任选其一。图形界面可分别勾选「本次重启服务」和「登录后自检」。终端菜单选中「局域网互联」后，按 **N** 和 **G** 切换对应选项，按 Enter 执行。
 
 - 默认应用会设置互联服务延迟启动，保留原有依赖，并按顺序重启之前运行的服务。现有连接可能短暂中断。加 `--no-restart` 跳过当次重启，也可用于还原。
-- 默认应用还会为当前用户创建可见的 Windows 计划任务 `\MiPCM_ContinuityLogonGuard`。它在登录 15 秒后以该用户的最高可用权限运行系统 PowerShell，只有当前服务进程连续两次显示登录初始化异常才尝试恢复。未找到日志或已主动退出登录时跳过。加 `--no-logon-guard` 可不创建该任务，并移除本次安装已有的自检。仅加 `--no-restart` 仍会启用登录检查。
+- 默认应用还会为当前用户创建可见的 Windows 计划任务 `\MIPCPlus_ContinuityLogonGuard`。若已有匹配本次安装的 `\MiPCM_ContinuityLogonGuard`，则沿用旧任务，避免重复运行。它在登录 15 秒后以该用户的最高可用权限运行系统 PowerShell，只有当前服务进程连续两次显示登录初始化异常才尝试恢复。未找到日志或已主动退出登录时跳过。加 `--no-logon-guard` 可不创建该任务，并移除本次安装已有的自检。仅加 `--no-restart` 仍会启用登录检查。
 - 还原使用安装根目录下的 `.mipcm_continuity_services` 记录，保留用户后续修改和不属于本次安装的任务。不要手工删除未完成的恢复记录。若自动探测结果冲突，用 `--dir` 指定安装根目录，应用和还原应使用同一路径。
 
 ### 其他功能
 
 ```powershell
-.\MiPCM_CLI.exe hotkey apply
-.\MiPCM_CLI.exe hotkey revert
-.\MiPCM_CLI.exe audio apply --mode wifi
-.\MiPCM_CLI.exe audio apply --mode lan
-.\MiPCM_CLI.exe audio revert
-.\MiPCM_CLI.exe --help
+.\MIPCPlus_CLI.exe hotkey apply
+.\MIPCPlus_CLI.exe hotkey revert
+.\MIPCPlus_CLI.exe audio apply --mode wifi
+.\MIPCPlus_CLI.exe audio apply --mode lan
+.\MIPCPlus_CLI.exe audio revert
+.\MIPCPlus_CLI.exe --help
 ```
 
 无线音频模式默认尝试配置 Wi-Fi 本地子网优先路由。仅切换广播模式时，可加 `--no-wifi-local-route`。有线模式和音频还原会尝试清理本工具记录的路由。
@@ -138,7 +141,8 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 
 ## 验证范围
 
-- 已在 6.0.2.47 的临时副本上验证 7 项控制中心判断和 9 组设置入口，包含旧补丁升级、快捷键叠加和逐字节还原。未在本机直接应用本轮新增补丁。MiDropExt 已做离线测试，实机菜单注册、手机接收和实际服务效果仍待验证。
+- 已在 6.0.2.47 的临时副本上验证 7 项控制中心判断和 9 组设置入口，包含旧补丁升级、快捷键叠加和逐字节还原。真实硬件与各项服务的可用性仍需分别确认。
+- 已在 Windows 11 实机从 MiPCM 3.0.1 迁移到 MIPCPlus 3.0.0，核对文件与文件夹右键命令的图标、系统分享入口及重复应用结果。尚未做手机端实际收发测试。
 - Rust 版本使用合成 .NET 程序集、临时文件、模拟注册表和服务验证应用、重复应用及还原。另对旧版摄像头、音频和独立互联样本做了离线测试。
 - 局域网互联经过模拟服务、日志和登录任务测试，未在用户设备上更改启动配置、注册计划任务或验证实际手机发现效果。
 - [Gosoki 原方案](https://github.com/Gosoki/xiaomi-pcmanager-patch/tree/9587461b101b853a49cfe9ed4ec70027fad39819) 的作者记录了 6.0.0.39 的实机结果和 6.0.2.30 的离线检查。Rust 版本还需单独做实机联调。
@@ -149,7 +153,8 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 
 ## 致谢
 
-- 感谢 [LimitKnow 的 PR #18](https://github.com/Higanoneko/MiPCManager_Patch/pull/18) 提供互联启动竞态分析、修复思路及兼容性案例。
+- 感谢 [LimitKnow 的 PR #18](https://github.com/Higanoneko/MIPCPlus/pull/18) 提供互联启动竞态分析、修复思路及兼容性案例。
+- 感谢 cnbluefire 的 [MiDropShellExtForWindows11](https://github.com/Higanoneko/MiDropShellExtForWindows11) 提供旧版互传兼容方案。相关许可见 [NOTICE](midrop/NOTICE.txt)。
 - [Gosoki / xiaomi-pcmanager-patch](https://github.com/Gosoki/xiaomi-pcmanager-patch) 为 6.0 控制中心和互联地区适配提供了思路。
 - Coolapk @Na1veMagic 提供了地区伪装的实现思路。
 - @WWW4R4E 在 [Mi-transfer-station](https://github.com/WWW4R4E/Mi-transfer-station) 提供的 CecilDll 为摄像头补丁打下基础。

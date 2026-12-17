@@ -1,6 +1,6 @@
 # AGENTS.md — 项目范式与编码规约
 
-> 本文档面向 Coding Agent（及人类贡献者），定义 MiPCManager_Patch 项目的目录结构、编码范式、命名约定与设计原则。所有改动需遵守本文。
+> 本文档面向 Coding Agent（及人类贡献者），定义 MIPCPlus 项目的目录结构、编码范式、命名约定与设计原则。所有改动需遵守本文。
 
 ---
 
@@ -10,7 +10,7 @@
 
 - **语言**：Rust（edition 2024）
 - **平台**：Windows only（大量 `#[cfg(windows)]`）
-- **产物**：单一 CLI/TUI 二进制 (`mipcm_patch`) + 独立 GUI 二进制 (`mipcm_gui`)
+- **产物**：单一 CLI/TUI 二进制 (`MIPCPlus_CLI`) + 独立 GUI 二进制 (`MIPCPlus_GUI`)
 
 ---
 
@@ -54,7 +54,7 @@ src/
 │
 └── ui/                       # 前端（不导出到 lib，仅二进制入口引用）
     ├── mod.rs
-    ├── gui/main.rs           # egui + eframe 图形界面
+    ├── gui/app.rs           # Slint 图形界面
     └── tui/                  # ratatui + crossterm 终端界面
         ├── mod.rs
         ├── app.rs
@@ -225,19 +225,19 @@ panic = "abort"
 
 ```toml
 [[bin]]
-name = "mipcm_patch"
+name = "MIPCPlus_CLI"
 path = "src/main.rs"
 
 [[bin]]
-name = "mipcm_gui"
-path = "src/ui/gui/main.rs"
+name = "MIPCPlus_GUI"
+path = "src/ui/gui/app.rs"
 ```
 
 ### 5.3 内嵌资源
 
 | 文件 | 方式 | 使用者 |
 |---|---|---|
-| `assets/MiPCManager.ico` | GUI: `ico` crate 解析 | `ui/gui/main.rs` |
+| `assets/MiPCManager.ico` | GUI: `ico` crate 解析 | `ui/gui/app.rs` |
 | `patches/dlls/msimg32.dll` | `include_bytes!` | `patches/device.rs` |
 | `src/devicelist/devicelist.yaml` | `include_str!` | `devicelist/mod.rs` |
 | `resources/*.manifest` | `embed-resource` build.rs | 所有二进制产物 |
@@ -312,8 +312,8 @@ path = "src/ui/gui/main.rs"
 
 ```text
 cargo check --lib       # 库编译
-cargo check --bin MiPCM_CLI   # CLI/TUI 入口
-cargo check --bin MiPCM_GUI     # GUI 入口
+cargo check --bin MIPCPlus_CLI   # CLI/TUI 入口
+cargo check --bin MIPCPlus_GUI     # GUI 入口
 cargo test
 cargo clippy -- -D warnings
 ```

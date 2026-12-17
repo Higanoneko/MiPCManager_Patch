@@ -1,20 +1,23 @@
 # MiDropExt
 
-MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提供「使用小米互传发送」命令，同时接入系统分享面板。安装用的图形界面或命令行可以在注册后退出。文件选择与发给哪台设备仍由用户决定。
+MIPCPlus 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提供「使用小米互传发送」命令，同时接入系统分享面板。安装用的图形界面或命令行可以在注册后退出。文件选择与发给哪台设备仍由用户决定。
 
-## 三种组件
+## 区分扩展
 
 | 组件 | 负责的工作 | 由谁管理 |
 | --- | --- | --- |
 | 小米的 `MiDropShellExt.dll` | 电脑管家的原生 Explorer 发送命令 | 小米安装器。6.0.2.47 的安装配置将它列在 `MiSmartShare` 下 |
 | [旧版 MiDrop Ext](https://github.com/Higanoneko/MiDropShellExtForWindows11/tree/efa8195f3978ce969ed047ddd2a809273c63f15e) | 独立的 Windows 11 分享扩展，包名为 `5f71dad9-3e77-4ada-9fad-12c2e761288f` | 系统设置或 `uninstall msix` |
-| 此目录中的 Rust 实现 | 新菜单与文件分享目标，包名为 `Higanoneko.MiPCM.MiDropExt` | 3.0 的 `midrop status`、`midrop trust`、`midrop apply`、`midrop revert` |
+| MiPCM 3.0 测试版 | 改名前的内嵌扩展，包名为 `Higanoneko.MiPCM.MiDropExt` | 在新版中选择「迁移」或运行 `midrop apply` |
+| 此目录中的 Rust 实现 | 新菜单与文件分享目标，包名为 `Higanoneko.MIPCPlus.MiDropExt` | 3.0 的 `midrop status`、`midrop trust`、`midrop apply`、`midrop revert` |
 
-旧版扩展已安装时会阻止重复注册。确认要迁移后再单独卸载旧版。内嵌版不接管小米的 DLL、旧版的目录、证书或包身份。它只做小米互传，不包含华为或荣耀的扩展。
+独立版 MiDrop Ext 已安装时会阻止重复注册，需单独卸载。内嵌版不接管小米的 DLL 或独立版的目录、证书与包身份。它只处理小米互传。
+
+MiPCM 3.0 测试版可直接迁移。工具先注册 MIPCPlus，再确认新包版本、状态和旧包身份，最后移除 MiPCM 的入口。新包注册失败时仍能使用旧包。若新旧包同时存在，重试「迁移」即可继续清理。迁移过程不强制重启资源管理器。
 
 ## 互传图标
 
-小米电脑管家 6.0.2.47 的经典右键菜单为文件和文件夹返回同一个 `MiSmartShare\Assets\midrop_logo.ico`。3.0.1 起，Windows 11 右键菜单和 `MiDropShare.exe` 使用这份[多尺寸 ICO](../assets/MiDrop.ico)，系统分享入口使用从中原样取出的 [256 × 256 PNG](../assets/MiDrop.png)。两份资源都随扩展签名，打开菜单时不需要查找小米安装目录。补丁工具本身的图标不变。
+小米电脑管家 6.0.2.47 的经典右键菜单为文件和文件夹返回同一个 `MiSmartShare\Assets\midrop_logo.ico`。MIPCPlus 3.0.0 的 Windows 11 右键菜单和 `MiDropShare.exe` 使用这份[多尺寸 ICO](../assets/MiDrop.ico)，系统分享入口使用从中原样取出的 [256 × 256 PNG](../assets/MiDrop.png)。两份资源都随扩展签名，打开菜单时不需要查找小米安装目录。MIPCPlus 主程序仍使用原图标。
 
 「保留小米原生菜单」指还原时只移除本工具添加的 Windows 11 右键菜单和系统分享入口。小米在「显示更多选项」中注册的命令仍由它自己的安装程序管理。
 
@@ -46,10 +49,10 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 .\midrop\Build.ps1 -SelfSigned
 
 # 仅新发布者首次初始化，在仓库之外指定自己的专用目录
-.\midrop\Build.ps1 -InitializeSigning -SigningDirectory 'D:\Signing\MiPCM'
+.\midrop\Build.ps1 -InitializeSigning -SigningDirectory 'D:\Signing\MIPCPlus'
 
 # 继续使用自定义目录
-.\midrop\Build.ps1 -SigningDirectory 'D:\Signing\MiPCM'
+.\midrop\Build.ps1 -SigningDirectory 'D:\Signing\MIPCPlus'
 
 # 已在其他机器完成签名，构建机只需要包和对应公钥证书
 .\midrop\Build.ps1 -SignedMsix '.\signed\MiDropExt.msix' -PublicCertificate '.\signed\MiDropExt.cer'
@@ -59,18 +62,20 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 - [本地签名脚本](LocalRelease.ps1)用 RSA 4096 和 SHA-256，只签署 MSIX，主工具 EXE 本身未签名。有效期至 3001-01-01 07:59:59 UTC，这是本机 Windows SDK 10.0.28000.0 的 SignTool 实测可接受的最晚时间。没有使用时间戳。签名、证书和六个输入均通过校验时复用原包，无需打开私钥。内容变化时自动重新打包签名，证书指纹保持不变。
 - 新目录仅授权创建账户访问。私钥通过 [Windows DPAPI CurrentUser](https://learn.microsoft.com/dotnet/api/system.security.cryptography.dataprotectionscope) 加密保存，签名时临时打开密钥容器。请保护原 Windows 账户及其 DPAPI 恢复材料，仅复制加密文件不能保证换机或重装后仍能使用。切勿把私钥、加密密钥文件或恢复材料放进仓库、发布包或日志。
 - [构建校验](Verify.ps1)核对清单、签名、代码签名用途、有效期和各文件的签名数据块。打包脚本还逐一比对原始输入。Cargo 只嵌入已验证的 MSIX 和从签名中取得的公钥证书。单独运行 `cargo build` 时默认不嵌入扩展，仍能检查状态和还原。
-- `target\midrop\` 是编译中间目录。发布物位于 `target\releases\MiPCM_Patch-<版本>-x64-<UTC 时间>\`，只有整合版 ZIP 和 SHA-256 文件。ZIP 随附的 `.cer` 仅供独立核验。
+- `target\midrop\` 是编译中间目录。发布物位于 `target\releases\MIPCPlus-<版本>-x64-<UTC 时间>\`，只有整合版 ZIP 和 SHA-256 文件。ZIP 随附的 `.cer` 仅供独立核验。
 
 ### 持续集成
 
-[发布工作流](../.github/workflows/release.yml)在未配置 `MIPCM_RELEASE_RUNNER` 时仅在托管 Windows 环境生成临时测试身份，构建整合版并运行测试。它不会发布使用临时证书的程序。
+[Windows 工作流](../.github/workflows/release.yml) 在推送到 `main`、向 `main` 提交 PR 或手动运行时执行。两个托管任务并行检查格式、Clippy、独立前端、无扩展构建、完整整合包和测试。临时签名身份只在运行器内使用，测试不安装证书。工作流只保留 GUI 测试截图，版本号不变也可以重复构建。
 
-需要自动发布时，使用隔离的受控 Windows 构建环境。将仓库变量 `MIPCM_RELEASE_RUNNER` 设为对应运行器标签。可在运行器环境中设置 `MIPCM_MIDROP_PAYLOAD` 和 `MIPCM_MIDROP_LOCAL_CERTIFICATE`，分别指向预先签名的 MSIX 和配套公钥证书，避免让运行器接触私钥。没有预签名输入时，工作流要求运行账户已有固定签名身份。正式发布只在 main 分支运行，上传内嵌扩展的两个 EXE 并在说明中列出自签名证书指纹。
+正式发布使用已通过检查的 `main` 提交。在本地使用固定证书运行 `Build.ps1 -SelfSigned`，核对指纹与 ZIP 摘要，创建对应的 `v<版本>` 标签。向 GitHub Release 上传整合版 ZIP 和同名的 `.sha256` 文件，发布说明中列出签名证书的 SHA-256。无需单独上传 MSIX。
+
+如需由 Actions 发布，先将仓库变量 `MIPCPLUS_RELEASE_RUNNER` 设为隔离的受控 Windows 运行器标签。在运行器中设置 `MIPCM_MIDROP_PAYLOAD` 和 `MIPCM_MIDROP_LOCAL_CERTIFICATE` 可使用已签名的 MSIX 和对应公钥证书。没有预签名输入时，运行账户须有固定签名身份。在 `main` 手动运行并勾选 `publish`，两项检查通过且已有标签指向本次提交后才会发布。请勿将私钥或 DPAPI 文件上传到 GitHub。
 
 ## 验证
 
 ```powershell
-cargo test --locked -p mipcm-midrop
+cargo test --locked -p mipcplus-midrop
 cargo test --locked --lib -- midrop appx certificate
 
 # 自签构建后，使用刚验证的包测试内存证书库和三端确认界面

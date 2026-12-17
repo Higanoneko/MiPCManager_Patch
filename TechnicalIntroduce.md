@@ -1,6 +1,6 @@
-# MiPCM Patch 3.0 技术说明
+# MIPCPlus 3.0 技术说明
 
-项目使用 Rust 2024，目标平台为 Windows。日常使用、迁移步骤及命令示例见 [README](README.md)。
+项目使用 Rust 2024，目标平台为 Windows x64。日常使用、迁移步骤及命令示例见 [README](README.md)。
 
 ## 操作入口与边界
 
@@ -12,7 +12,7 @@
 | 安装和文件 | [install](src/install/mod.rs)、[文件事务](src/install/transaction.rs) | 版本定位、原子写入、备份、失败回滚 |
 | 基础设施 | [infra](src/infra/mod.rs) | 字节定位、PE 和 .NET 元数据、注册表、Windows 服务 |
 
-`MiPCM_CLI` 无参数时运行 TUI，有参数时交给 clap。`MiPCM_GUI` 是独立的 Slint 程序。CLI、TUI 和 GUI 都通过 [installation_status](src/ops/status.rs) 获取状态。每次刷新使用同一个版本目录生成状态文本、控制中心入口、摄像头及旧代理还原选项。
+`MIPCPlus_CLI` 无参数时运行 TUI，有参数时交给 clap。`MIPCPlus_GUI` 是独立的 Slint 程序。CLI、TUI 和 GUI 都通过 [installation_status](src/ops/status.rs) 获取状态。每次刷新使用同一个版本目录生成状态文本、控制中心入口、摄像头及旧代理还原选项。
 
 GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二次操作。GUI 忽略操作期间的关闭请求，操作结束后可以再次关闭。TUI 在终端读写失败时先恢复光标和键盘模式，再等待后台操作结束。终端的完整日志按显示宽度换行，确认框放不下全部内容时需要先放大终端。
 
@@ -75,13 +75,15 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 ## 局域网互联
 
-这是对 [PR #18](https://github.com/Higanoneko/MiPCManager_Patch/pull/18) 功能的独立实现。前端通过 [ops](src/ops/continuity.rs) 统一选择安装根目录，应用和还原经 `PatchOp` 执行。Windows SCM 控制服务，不按进程名强制终止。
+这是对 [PR #18](https://github.com/Higanoneko/MIPCPlus/pull/18) 功能的独立实现。前端通过 [ops](src/ops/continuity.rs) 统一选择安装根目录，应用和还原经 `PatchOp` 执行。Windows SCM 控制服务，不按进程名强制终止。
 
 1. [配置计划](src/patches/continuity/plan.rs) 只接手 `micont_service`、`dist_service`、`DistributedService` 和 `handoff_service`。核心服务在 `MiService` 存在且未禁用时才新增该依赖。其余成员依赖核心服务。原有依赖按原顺序保留，不区分大小写去重。只读查询 `MiService`，不重写它。缺失和禁用的成员不会被启用。
 2. [配置接口](src/infra/service/windows.rs) 以一次 SCM 调用更新启动类型和依赖，单独处理延迟启动位。每一步都核对当前值和写入结果。先停依赖方，启动时反向执行。已停止的成员不列入重启清单。选择延后重启时记录当前 PID，避免下次启动后再重复重启。
 3. [恢复记录](src/patches/continuity/state.rs) 写入安装根目录的 `.mipcm_continuity_services`。v3 使用 JSON 保存首次原值、最近目标值和未完成的变更，兼容读取 PR 的 v1、v2 记录。每接手一项先原子保存记录，再写服务配置。[执行器](src/patches/continuity/transaction.rs) 发生错误时反向撤销本轮修改。回滚也失败时保留记录，下次操作先核对中间值再尝试恢复。用户后续修改和未识别的任务均不覆盖。
 4. [只读诊断](src/patches/continuity/health.rs) 仅分析当前 PID 对应的最新日志，单份上限 16 MiB。无法读取、没有明确异常、随后成功登录或主动退出时，不会触发自动重启。输出只包含诊断结论。
 5. [登录检查](src/patches/continuity/logon.ps1) 通过[任务适配器](src/patches/continuity/task.ps1) 注册为当前用户的交互式登录任务，延迟 15 秒再执行，两次复核间隔 2 秒。任务使用固定的系统 PowerShell 路径和内嵌检查逻辑，不依赖工具所在目录。操作互斥，同名任务按安装目录、用户、动作和触发器核对。`--no-logon-guard` 和 `--no-restart` 分别控制登录检查与当次重启。
+
+新建登录自检任务使用 `\MIPCPlus_ContinuityLogonGuard`。为兼容原有记录，工具也会按相同的用户、安装目录和执行内容核对 `\MiPCM_ContinuityLogonGuard`。两项同时存在时停止修改，避免接管不属于当前安装的任务。
 
 ## 其他补丁
 
@@ -124,6 +126,8 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 应用前重新检查签名人的信任状态，验证通过才创建临时目录写入 MSIX。由 [Windows 包管理接口](src/infra/appx.rs)执行最终的包签名检查与当前用户注册。旧开发注册仅保留按目录和摘要回执清理的能力。还原不删除整机证书，不影响旧版 MiDrop Ext 或小米自带的原生菜单。
 
+MIPCPlus 3.0.0 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立的 COM 类和菜单标识。若检测到同一发布者的 `Higanoneko.MiPCM.MiDropExt`，先注册新版，再核对新包版本与健康状态、旧包完整身份。只有检查通过才移除旧包。若清理失败，下一次迁移只需重试清理。旧开发版回执和部署互斥锁保留原名，避免两代工具并发操作。
+
 ## 安装与卸载
 
 [产品操作](src/ops/product.rs) 处理安装来源、安装目录共存检查和结果提示。安装包发现与安装策略分开处理。[候选扫描](src/install/installers.rs) 只查看同目录下的普通 `.exe` 文件，跳过工具本身，按文件名忽略大小写排序。管家和小爱分别匹配 `XiaomiPCManager` 与 `XiaoaiAgent` 子串。手选路径单独验证，不限制渠道和版本命名。
@@ -134,13 +138,15 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 ## 构建与测试
 
-Windows 上使用支持 Rust 2024 的稳定版工具链和 MSVC 构建工具。完整内嵌构建还需要 Windows 11 SDK 中的 MakeAppx。测试使用 Windows .NET Framework 的 `csc.exe` 在临时目录编译测试程序集。产物位于 `target\release`。只构建 CLI 时无需编译 Slint 界面。
+在 Windows x64 上安装 rustup 和 MSVC 构建工具。[rust-toolchain.toml](rust-toolchain.toml) 固定本项目使用的 Rust 和 Cargo 版本。主程序与互传扩展共享 [Cargo.toml](Cargo.toml) 的 `workspace.package.version`，Windows 文件属性也使用此版本。发版时同步更新 [MSIX 清单](midrop/AppxManifest.xml) 的四段版本以及 Cargo.lock。
+
+完整内嵌构建还需要 PowerShell 7 和 Windows 11 SDK 中的 MakeAppx、SignTool。测试使用 Windows .NET Framework 的 `csc.exe` 在临时目录编译测试程序集。可执行文件位于 `target\release`，整合包位于 `target\releases`。只构建 CLI 时无需编译 Slint 界面。
 
 ```powershell
 cargo fmt --all -- --check
-cargo check --locked --lib --bin MiPCM_CLI --bin MiPCM_GUI
-cargo check --locked --no-default-features --features cli --bin MiPCM_CLI
-cargo check --locked --no-default-features --features gui --bin MiPCM_GUI
+cargo check --locked --lib --bin MIPCPlus_CLI --bin MIPCPlus_GUI
+cargo check --locked --no-default-features --features cli --bin MIPCPlus_CLI
+cargo check --locked --no-default-features --features gui --bin MIPCPlus_GUI
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 .\midrop\Build.ps1
@@ -149,7 +155,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 - [控制中心集成测试](tests/control_center.rs) 从 [C# 样本](tests/fixtures/ControlCenter.cs) 生成 AnyCPU 和 x64 程序集。分别模拟含 6 项和 7 项判断的版本，检查跳过不兼容方法、重复应用、备份冲突和精确还原。样本中的方法数不是对厂商版本的假设。CLI 测试使用临时目录、`--no-kill` 和地区命令的 `--no-registry`。
 - [互联测试](src/patches/continuity/tests.rs) 以模拟服务、临时目录和离线 PowerShell 对象验证状态重试、冲突和重启顺序。无需注册真实任务。
 - [地区测试](src/patches/locale/tests.rs) 和 [服务测试](src/infra/service.rs) 使用内存配置和模拟服务。测试包括地区切换、原值缺失、配置冲突、部分写入失败、服务原先停止及重启失败。
-- [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MiPCM_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
+- [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MIPCPlus_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
 - 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。
 
 直接运行 `cargo build` 可以单独开发前端，未提供内嵌资源的构建只提供扩展状态和还原。PowerShell 7 下的 [Build.ps1](midrop/Build.ps1) 默认复用本地签名材料，只生成整合版。扩展内容未变且原包通过校验时无需重新签名。首次创建新身份需要显式指定 `-InitializeSigning`。已有签名包可用 `-SignedMsix`。构建时[校验包内容](midrop/Verify.ps1)，由 [build.rs](build.rs) 从实际签名中提取公钥证书，计算证书和 MSIX 的联合摘要。信任和部署前均会复核摘要。密钥保管、构建参数和 CI 配置见[扩展说明](midrop/README.md)。
