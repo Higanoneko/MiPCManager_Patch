@@ -31,6 +31,12 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 # 只生成扩展和供签名的 target\midrop\MiDropExt.msix
 .\midrop\Build.ps1 -ExtensionOnly
 
+# PowerShell 7，本地自签 Release，同时生成独立扩展和内嵌扩展的主程序
+.\midrop\Build.ps1 -SelfSigned
+
+# 仅生成本地自签扩展，无需编译 CLI 和 GUI
+.\midrop\Build.ps1 -SelfSigned -ExtensionOnly
+
 # 使用已单独签名并受本机信任、清单与源码一致的包
 .\midrop\Build.ps1 -SignedMsix '.\signed\MiDropExt.msix'
 ```
@@ -39,6 +45,19 @@ MiPCM Patch 3.0 中的 Windows 11 x64 扩展，为文件、文件夹和多选提
 - 正式分发需使用受信任的 MSIX 签名。发布者应与清单一致。工具不导入根证书或更改系统策略。Git 提交签名与应用包签名彼此独立。[Windows 的未签名测试包](https://learn.microsoft.com/windows/msix/package/unsigned-package)涉及所有用户，本工具不使用该安装路径。
 - 安装和还原只处理当前用户，不强制结束资源管理器。如果菜单尚未更新，请手动重启资源管理器或重新登录。管家升级后再次发送时会重新定位客户端。开发文件被修改时先核对状态，勿使用其他版本的文件覆盖。
 - 单独运行 `cargo build` 不会递归编译辅助程序。调试已有开发布局可先设置 `$env:MIPCM_MIDROP_PAYLOAD=(Resolve-Path 'target/midrop/layout').Path`，再运行 `cargo run --locked --bin MiPCM_CLI -- midrop status`。
+
+### 本地自签 Release
+
+每次构建在 `target\midrop\release-<版本>-<UTC 时间>\` 生成独立目录。两种压缩包使用同一个 MSIX 和同一张证书，选择其中一个即可。
+
+| 压缩包 | 使用方式 |
+| --- | --- |
+| `MiDropExt_v<版本>_x64.zip` | 解压后核对证书，再双击 `MiDropExt.msix` 安装 |
+| `MiPCM_Patch_v<版本>_x64.zip` | 在「小米互传」中查看状态、应用或还原。GUI 和 CLI 内嵌相同的自签 MSIX，两个主程序自身未签名 |
+
+[本地签名脚本](LocalRelease.ps1)使用 Windows SDK SignTool 和一次性的不可导出密钥，仅签署本次 MSIX。它核对签名、随包公钥证书与构建输入，释放临时密钥，给每个压缩包写入 SHA-256 清单。证书限代码签名，有效期一年，未添加时间戳。后续重新构建会生成不同证书。[Microsoft 的签名说明](https://learn.microsoft.com/windows/msix/package/signing-package-overview)列出了正式分发和时间戳方案。
+
+使用前按[安装说明](Install.zh-CN.txt)从可信来源核对 `MiDropExt.cer` 的 SHA-256。确认来源后，可由管理员手动将证书导入本地计算机的「受信任的人」。这会影响整台计算机上的所有用户。[Microsoft 安装排查说明](https://learn.microsoft.com/windows/msix/app-installer/troubleshoot-appinstaller-issues)说明了计算机证书存储的要求。工具只读核对完整证书，Windows 在部署时独立验证签名。此路径无需开启开发者模式。卸载扩展保留证书。
 
 ## 验证
 

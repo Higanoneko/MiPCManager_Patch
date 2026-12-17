@@ -77,7 +77,8 @@ $version = 'C:\Program Files\MI\XiaomiPCManager\6.0.2.47'
 .\MiPCM_CLI.exe midrop revert
 ```
 
-- **开发构建**使用当前用户的开发注册。若 Windows 未启用开发者模式，界面会显示原因。可使用内嵌受信任签名 MSIX 的构建。工具不会修改系统开发者设置、证书或强制重启资源管理器。
+- **本地自签版**可选择独立 MSIX 或整合版，均无需开发者模式。请先按[安装说明](midrop/Install.zh-CN.txt)核对证书来源和指纹。信任此证书需管理员确认，并会影响所有用户。整合版的「状态」会显示所需的 SHA-256 指纹。
+- **开发构建**使用当前用户的开发注册。若 Windows 未启用开发者模式，界面会显示原因。工具不会修改系统开发者设置、证书或强制重启资源管理器。
 - **旧版扩展**和小米自带的 `MiDropShellExt.dll` 是两个组件。旧版 MiDrop Ext 已注册时，先确认是否需要迁移。只有「卸载旧版 MiDrop Ext」或 `uninstall msix` 会单独移除旧版并重启资源管理器。`midrop revert` 只还原 3.0 的扩展。
 - **客户端兼容**优先使用小米注册的发送命令。旧版缺少该命令时，使用原项目的兼容消息。4.x、5.x、自定义安装位置、PcContinuity 和 HyperConnect 已有路径测试，实际发送仍需对应客户端支持。详见[实现和验证说明](midrop/README.md)。
 

@@ -150,7 +150,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 - [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MiPCM_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
 - 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。
 
-直接运行 `cargo build` 可以单独开发前端，未提供内嵌资源的构建只提供扩展状态和还原。运行 [Build.ps1](midrop/Build.ps1) 构建带扩展的两个独立程序。签名 MSIX 和开发注册的区别见[扩展说明](midrop/README.md)。
+直接运行 `cargo build` 可以单独开发前端，未提供内嵌资源的构建只提供扩展状态和还原。[Build.ps1](midrop/Build.ps1) 默认使用开发注册。PowerShell 7 下的 `-SelfSigned` 同时生成独立扩展和整合版，并内嵌公钥证书以供应用前核对。已有受信任签名的包可使用 `-SignedMsix`。各自的注册条件见[扩展说明](midrop/README.md)。
 
 6.0.2.47 已用临时副本验证控制中心、设置页、鼠标快捷键的组合及还原。额外测试通过 `MIPCM_SETTINGS_FIXTURE` 指定版本目录、`MIPCM_HOTKEY_FIXTURE` 指定 `main.js`。合成行为测试需要 Node.js。实机验收仍需分别检查设置开关、文件传输、剪贴板双向传输、服务运行状态及还原效果。6.0.0.39 的实机结果和 6.0.2.30 的离线记录来自 Gosoki 上游。
 
