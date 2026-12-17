@@ -117,7 +117,7 @@ pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
     ensure_install_allowed(kind, manager_root.as_deref(), continuity_root.as_deref())?;
     let legacy = pc_manager_installer::legacy_installer(installer);
     let pid = if legacy {
-        crate::patches::legacy_installer::launch_installer(installer)?
+        crate::patches::installer_launcher::launch_installer(installer)?
     } else {
         pc_manager_installer::launch_plain(installer)?
     };

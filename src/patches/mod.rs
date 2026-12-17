@@ -17,7 +17,7 @@ pub mod continuity;
 pub mod control_center;
 pub mod device;
 pub mod hotkey;
-pub(crate) mod legacy_installer;
+pub(crate) mod installer_launcher;
 pub mod locale;
 pub mod midrop;
 
