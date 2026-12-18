@@ -1,18 +1,23 @@
-# 小米电脑管家 6.0 设置页功能入口
+# 小米电脑管家 6.0 设置页与文件服务
 
-完整版电脑管家的功能入口分布在两个文件中。运行 `control-center status` 可以分别查看 `XiaomiPCManager.dll` 的判断方法和 `dist\static\js\main.js` 的设置页入口。6.0.2.47 的样本分别有 7 个方法和 9 组入口。计数只表示补丁覆盖的条件，同一功能可能出现在多处，实际可用性还取决于设备、服务和用户选择。
+`control-center status` 分别列出控制中心、设置页与手机盘状态。6.0.2.47 样本有 7 个控制中心判断和 9 组设置入口。3.0.6 将额外的手机盘组件单独计数。界面会按照当前版本和备份状态列出可操作项，数量不代表真实设备上的可用功能数。
 
-3.0.5 在「功能解锁 → 选择功能…」中分别显示控制中心和设置页项目。每组作为一个整体应用或还原。已经应用控制中心补丁的用户可以只勾选「文件服务」，或使用 `control-center apply --feature RemoteFileManager`。撤销这一项用 `control-center revert --feature RemoteFileManager`。重启管家后，到**设备互联 → 更多功能 → 文件服务**查看开关。互联总开关关闭时，仍需先按管家的提示启用互联。补丁不会启用文件服务、更改共享内容或建立设备配对。
+在「功能解锁 → 选择功能…」里，两个方向的文件服务可以分别应用或还原。
 
-![3.0.5 功能选择界面，使用模拟状态](../assets/MIPCPlus_Controls_3.png)
+- **手机查看电脑** 对应 `RemoteFileManager`，属于下表的 9 组设置。重启管家后，到「设备互联 → 更多功能 → 文件服务」手动开启。互联总开关关闭时，先按管家的提示启用互联。
+- **电脑查看手机** 对应 `PhoneDrive`，属于单独的实验性组件。若组件不兼容或备份异常，请检查状态与日志。即使显示已应用，仍需客户端、驱动、连接和手机授权。实际挂载尚未验证。
 
-图中勾选了智能跟踪拾音和会议助手。点击「应用所选」会保留已应用的智能跟踪拾音并应用会议助手。点击「还原所选」则会撤销智能跟踪拾音。未勾选的文件服务和屏幕触控始终保留。
+两个选项都不会自动建立配对或改变共享范围。
+
+![3.0.6 功能选择界面，使用模拟状态](../assets/MIPCPlus_Controls_3.png)
+
+图中勾选了智能跟踪拾音和会议助手。「应用所选」会保留已应用的智能跟踪拾音并应用会议助手。「还原所选」会撤销智能跟踪拾音。未勾选的两项文件服务和屏幕触控均保持原状。
 
 ## 6.0.2.47 的 9 组设置
 
 | 入口 | 机型条件数 | 作用和保留条件 |
 | --- | ---: | --- |
-| 文件服务 | 1 | 放宽 `RemoteFileManager` 入口。原机型为 P52、Q52、N56SR、N57SR、P58、P59。保留 `smartshare.appSetting.getRemoteFileManagement` 和 `setRemoteFileManagement` 的读写流程。 |
+| 文件服务（手机查看电脑） | 1 | 放宽 `RemoteFileManager` 入口。原机型为 P52、Q52、N56SR、N57SR、P58、P59。保留 `smartshare.appSetting.getRemoteFileManagement` 和 `setRemoteFileManagement` 的读写流程。 |
 | 会议助手 | 3 | 显示页面、智能跟踪降噪和会议宽带保护。声纹录入、网络状态和开关由原应用处理。 |
 | 异常修复 | 1 | 显示应用异常监控和修复、异常重启环境恢复，沿用管家对两项设置的读写。 |
 | 电脑清理 → 更多设置项 | 1 | 显示磁盘空间不足提醒。保留 `get_insufficient_disk_space_reminder` 和对应设置接口。 |
@@ -40,7 +45,7 @@
 ## 文件与还原
 
 - 只在 6.0 版本目录中联动设置页，优先使用版本根目录的 `dist\static\js\main.js`，其次使用同版本 `MiSmartShare` 下的脚本。单独指定版本目录外的 DLL 时仅处理该 DLL。
-- 仅预检选择涉及的文件。跨 DLL 和脚本的选择经同一次文件事务写入，写入失败时尝试回滚。设置页和鼠标快捷键共用首次生成的 `main.js.orig.bak`，可以任意顺序应用和还原。
+- 仅预检选择涉及的文件。跨控制中心、设置页和手机盘的选择经同一次文件事务写入，写入失败时尝试回滚。设置页和鼠标快捷键共用首次生成的 `main.js.orig.bak`，可以任意顺序应用和还原。
 - 设置页补丁在原条件外添加带版本标记的括号。还原时只移除核对过的包装，保留快捷键和无关编辑。已有标记损坏、缺失原始脚本备份或条件与备份不符时停止写入。
 - 若应用前 DLL 已由其他工具修改且没有原始备份，工具不会补建假的原件。此时还原只撤销可验证的设置页修改并提示保留 DLL。
 
@@ -55,4 +60,6 @@ cargo test --locked --no-default-features --features cli --test control_center -
 cargo test --locked --no-default-features --features cli --lib -- --include-ignored patches::control_center::settings patches::hotkey infra::bytes
 ```
 
-[集成测试](../tests/control_center.rs)在临时目录验证 16 个选项的逐项应用与还原、旧补丁升级、重复应用、两种补丁的四种先后顺序、文件占用回滚和逐字节还原。实样脚本只用 `node --check` 做语法检查。行为测试执行的是[合成页面](../tests/fixtures/Settings.js)和[模拟接口](../tests/fixtures/SettingsProbe.cjs)。这些检查没有启动管家，也没有验证真实硬件上的服务响应。
+[集成测试](../tests/control_center.rs)在临时目录验证控制中心和设置页原有 16 个选项的逐项应用与还原、旧补丁升级、重复应用、两种补丁的四种先后顺序、文件占用回滚和逐字节还原。实样脚本只用 `node --check` 做语法检查。行为测试执行的是[合成页面](../tests/fixtures/Settings.js)和[模拟接口](../tests/fixtures/SettingsProbe.cjs)。这些检查没有启动管家，也没有验证真实硬件上的服务响应。
+
+[手机盘测试](../src/patches/phone_drive/tests.rs)单独使用合成文件验证备份缺失、外部修改、读取失败、重复操作与组合还原失败时的文件保护。

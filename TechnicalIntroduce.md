@@ -12,7 +12,7 @@
 | 安装和文件 | [install](src/install/mod.rs)、[文件事务](src/install/transaction.rs) | 版本定位、原子写入、备份、失败回滚 |
 | 基础设施 | [infra](src/infra/mod.rs) | 字节定位、PE 和 .NET 元数据、注册表、Windows 服务 |
 
-`MIPCPlus_CLI` 无参数时运行 TUI，有参数时交给 clap。`MIPCPlus_GUI` 是独立的 Slint 程序。CLI、TUI 和 GUI 都通过 [installation_status](src/ops/status.rs) 获取状态。每次刷新使用同一个版本目录生成状态文本、控制中心入口、摄像头及旧代理还原选项。
+`MIPCPlus_CLI` 无参数时运行 TUI，有参数时交给 clap。`MIPCPlus_GUI` 是独立的 Slint 程序。CLI、TUI 和 GUI 都通过 [installation_status](src/ops/status.rs) 获取状态。每次刷新使用同一个版本目录生成状态文本、控制中心入口、摄像头及设备伪装选项。
 
 GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二次操作。GUI 忽略操作期间的关闭请求，操作结束后可以再次关闭。TUI 在终端读写失败时先恢复光标和键盘模式，再等待后台操作结束。终端的完整日志按显示宽度换行，确认框放不下全部内容时需要先放大终端。
 
@@ -33,7 +33,7 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 | HyperConnect | 无 | `<版本>\resources\native-interconnect\win32` |
 | PcContinuity | 无 | `<版本>` |
 
-组件路径和功能适配分开判断。6.0 及以上版本按 `MiSmartShare` 布局探测组件，控制中心仅对 6.0 系列开启自动适配。5.x 保留旧机型选择，即使目录里有同名 `XiaomiPCManager.dll`。其他尚未验证的版本不会自动套用任一机型策略。快捷键按顺序尝试版本根和组件目录中的 `dist\static\js\main.js`。超级小爱使用自己的版本探测和安装目录。
+组件目录和各功能的适用版本分别判断。6.0 及以上版本按 `MiSmartShare` 布局探测组件，控制中心仅对 6.0 系列自动适配。设备伪装要求管家版本目录至少包含主、次版本号，排除 `MiSmartShare` 及其子目录。摄像头提示仍限旧版。快捷键依次查找版本根和组件目录中的 `dist\static\js\main.js`。超级小爱独立探测版本。
 
 ## 写入、备份和恢复
 
@@ -56,13 +56,19 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 6.0.2.47 的只读检查识别出触控板安装引导、人像居中、AI 降噪、智能跟踪拾音、字幕转录、NFC 分享和控制中心智能跟踪入口这 7 个判断项。智能跟踪的两个判断分别涉及功能和入口。[名称映射](src/i18n/mod.rs) 只用于显示，未知名称保留原方法名。判断项的数目随版本变化，不能直接推算可用功能数。
 
-6.0 的「功能解锁」及运行期不使用旧机型表、`SpoofDevice` 或旧设备代理；安装阶段仍按安装说明部署 `msimg32.dll`。旧版本残留的文件只有与本工具内置代理内容相符时才显示独立还原选项。应用控制中心补丁不会连带更新互联地区。
+6.0 的「功能解锁」不依赖设备代理。单独应用或还原所选功能，不会写入 `SpoofDevice`、删除已有的设备代理或调整互联地区。机型由用户在「设备伪装」中手动选择。
 
 ### 设置页功能入口
 
 [设置规则](src/patches/control_center/settings/rules.rs)核对页面、读写接口和唯一的机型表达式。6.0.2.47 识别到 9 组共 14 处入口条件。[完整扫描记录](docs/SettingsFeatures.md)列出了每一组的实际调用和仍保留的判断。文件服务由用户手动开启，驱动、固件、性能调节仍随设备显示。
 
 三端调用 `control-center` 的同一份计划，按所选标识预检涉及的文件，再通过 `PatchOp` 提交一次文件事务。仅勾选设置页时不写入 DLL，反之亦然。还原时只恢复选中项，DLL 用初始备份重建当前选择并与现有文件逐字节比对，无法匹配时停止操作。已有七项 DLL 补丁时可以增量应用设置页。设置页有原始备份和可逆标记，支持先后叠加鼠标快捷键。某组不完整时跳过该组，备份不匹配或补丁标记损坏时停止并报告。
+
+### 文件服务的两个方向
+
+`RemoteFileManager` 属于设置页，控制手机查看电脑文件的入口。`PhoneDrive` 属于[手机盘组件](src/patches/phone_drive/mod.rs)，对应电脑查看手机。界面将两项相邻显示，状态和诊断日志分别统计。只有组件处于可操作状态时才提供勾选项。兼容性检查面向 6.0.2.47 的文件布局，未验证真实盘符挂载、手机授权或连接稳定性。
+
+手机盘首次写入前保留 `.orig.bak`，还原前核对备份和当前文件。已修改却没有原件、备份冲突或读取失败都会中止本次组合操作，避免其他文件被部分还原。全量操作可以跳过缺失或不兼容的可选组件，明确指定不可用的 `PhoneDrive` 则报错。重复应用或还原已处于目标状态的组件无需写入。
 
 ### 互联地区
 
@@ -130,16 +136,16 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 应用前重新检查签名人的信任状态，验证通过才创建临时目录写入 MSIX。由 [Windows 包管理接口](src/infra/appx.rs)执行最终的包签名检查与当前用户注册。旧开发注册仅保留按目录和摘要回执清理的能力。还原不删除整机证书，不影响旧版 MiDrop Ext 或小米自带的原生菜单。
 
-MIPCPlus 3.0.5 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立的 COM 类和菜单标识。若检测到同一发布者的 `Higanoneko.MiPCM.MiDropExt`，先注册新版，再核对新包版本与健康状态、旧包完整身份。只有检查通过才移除旧包。若清理失败，下一次迁移只需重试清理。旧开发版回执和部署互斥锁保留原名，避免两代工具并发操作。
+MIPCPlus 3.0.6 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立的 COM 类和菜单标识。若检测到同一发布者的 `Higanoneko.MiPCM.MiDropExt`，先注册新版，再核对新包版本与健康状态、旧包完整身份。只有检查通过才移除旧包。若清理失败，下一次迁移只需重试清理。旧开发版回执和部署互斥锁保留原名，避免两代工具并发操作。
 
 ## 安装与卸载
 
-两个产品入口共用 [WinHTTP 下载器](src/infra/http.rs)。只接收完整的 HTTP 200 响应，未声明长度时支持分块传输。下载到目标目录内的唯一临时文件，完成时禁止覆盖已经存在的目标。旧版互传扩展按包名和发布者通过 WinRT 移除，卸载后的服务清理直接使用 Windows 服务控制管理器。
+两个产品共用[安装包命名和保存逻辑](src/install/download.rs)，由 [WinHTTP 下载器](src/infra/http.rs) 传输。只接收完整的 HTTP 200 响应，未声明长度时支持分块传输。下载到目标目录内的唯一临时文件，完成时禁止覆盖已经存在的目标。旧版互传扩展按包名和发布者通过 WinRT 移除，卸载后的服务清理直接使用 Windows 服务控制管理器。
 
 [产品操作](src/ops/product.rs) 处理安装来源、安装目录共存检查和结果提示。安装包发现与安装策略分开处理。[候选扫描](src/install/installers.rs) 只查看同目录下的普通 `.exe` 文件，跳过工具本身，按文件名忽略大小写排序。管家和小爱分别匹配 `XiaomiPCManager` 与 `XiaoaiAgent` 子串。手选路径单独验证，不限制渠道和版本命名。
 
 - [安装模块](src/install/pc_manager_installer.rs)负责产品识别和下载。误选文件名含 `XiaoaiAgent` 的安装包时会提示改用超级小爱入口。所有版本的管家和独立互联共用[安装启动器](src/patches/installer_launcher.rs)，不按文件名中的版本号分流。
-- 启动器在安装包同目录部署内嵌 `msimg32.dll`，写入安装阶段机型，再将代理注入安装器。返回 PID 只表示启动成功。启动失败时尝试恢复原有内容，恢复失败时保留备份。启动后取消不会自动清理安装阶段设置。管家 6.0 的控制中心和设置页在运行时保留真实机型。
+- 启动器负责安装阶段的文件和机型设置。返回 PID 只表示启动成功。启动失败时尝试恢复原有内容，恢复失败时保留备份。启动后取消不会自动清理安装阶段设置。退出后只读取当前版本目录，读取失败与未找到安装分别报告。退出码 `0` 不能单独证明安装成功，`1641` 或 `3010` 提示重启，未获取到退出码时提示手动核实。
 - [安装等待](src/install/wait.rs) 跟踪安装进程及其后代，排除已安装目录下启动的应用。引导程序退出后连续三次未观察到活动安装进程才结束等待。GUI 和 TUI 在后台操作返回后重新读取状态，失败或取消时同样刷新。安装器通过其他服务独立启动的任务可能不属于该进程树。
 - 超级小爱使用独立安装器。临时文件恢复与安装后的目录探测分开，程序会在安装器退出后重新检查目标目录。相关维护仍使用 `xiaoai` 子命令。
 - [产品卸载](src/uninstall/mod.rs) 先生成 `UninstallPlan` 供用户确认。执行前重新核对产品和版本目录，发现变化则中止。执行后核对主卸载器的退出结果及卸载器文件是否已移除。用户取消、非零退出或无法确认主卸载完成时终止后续清理。对子产品分别检查卸载结果，并保留无关产品的数据。只清理本次安装创建的登录检查。任务、服务和目录清理失败时合并报告异常项，保留互联恢复记录。MSIX 卸载是单独操作。
@@ -154,6 +160,7 @@ MIPCPlus 3.0.5 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立
 | --- | --- |
 | `discovery.*` | 工具所在目录的 EXE 名称、匹配产品、候选数和扫描错误。保留扫描到的前 128 个 EXE 及后续命中项，`omitted` 给出未列出的数量。 |
 | `detection.*` | 产品根目录、选中版本、组件路径、可用功能和探测异常。`uninstall_entry` 表示使用卸载项指向的版本，`directory` 表示按版本目录选择。 |
+| `detection.controls` | `source` 分为 `control_center`、`settings`、`phone_drive`。`applied` 和 `total` 统计该来源的本地改动与可识别项，`skipped` 记录跳过原因。手机盘状态不代表手机已连接。 |
 | `download.*` | 下载目标目录、落盘路径、传输方式、传输结果、字节数、耗时和错误。 |
 | `install.selection`、`install.request`、`install.validated`、`install.product`、`install.launch` | 命令行选包或取消、请求的产品、文件大小、名称匹配结果、解析路径和启动阶段。 |
 | `process.started`、`process.root_exited`、`process.children`、`process.completed` | 引导进程 PID、退出时间、观测到的活动子孙进程 PID 变化、等待结束时取得的引导进程退出码。无法取得时为 `null`。 |
@@ -163,7 +170,9 @@ MIPCPlus 3.0.5 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立
 
 ## 构建与测试
 
-在 Windows x64 上安装 rustup 和 MSVC 构建工具。[rust-toolchain.toml](rust-toolchain.toml) 固定本项目使用的 Rust 和 Cargo 版本。主程序与互传扩展共享 [Cargo.toml](Cargo.toml) 的 `workspace.package.version`，Windows 文件属性也使用此版本。发版时同步更新 [MSIX 清单](midrop/AppxManifest.xml) 的四段版本以及 Cargo.lock。
+在 Windows x64 上安装 rustup 和 MSVC 构建工具。[rust-toolchain.toml](rust-toolchain.toml) 固定本项目使用的 Rust 和 Cargo 版本。主程序与互传扩展共享 [Cargo.toml](Cargo.toml) 的 `workspace.package.version`。发版时同步更新 `Cargo.lock`、[MSIX 清单](midrop/AppxManifest.xml) 的四段版本和整合包安装说明。
+
+[Windows 版本资源](resources/windows.rs)为 CLI、GUI、`MiDropShare.exe` 和 `mipcplus_midrop.dll` 写入同一版本。自建整合包时，[打包脚本](midrop/Build.ps1)在封装扩展和生成 ZIP 前分别核对文件原名、产品名、文件版本和产品版本。
 
 完整内嵌构建还需要 PowerShell 7 和 Windows 11 SDK 中的 MakeAppx、SignTool。测试使用 Windows .NET Framework 的 `csc.exe` 在临时目录编译测试程序集。可执行文件位于 `target\release`，整合包位于 `target\releases`。只构建 CLI 时无需编译 Slint 界面。
 

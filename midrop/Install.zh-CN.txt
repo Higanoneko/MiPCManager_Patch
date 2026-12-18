@@ -1,4 +1,4 @@
-MIPCPlus 3.0.5 · 小米互传  |  Windows 11 x64  |  整合版
+MIPCPlus 3.0.6 · 小米互传  |  Windows 11 x64  |  整合版
 
 扩展已经内嵌在 MIPCPlus_GUI.exe 和 MIPCPlus_CLI.exe 中，任选一个即可。请先安装小米电脑管家或小米互联。
 此版本只为扩展 MSIX 签名，两个主程序自身未签名。证书由项目自行签发，没有公共 CA 背书。
