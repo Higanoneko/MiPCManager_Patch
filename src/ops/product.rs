@@ -132,7 +132,7 @@ pub fn download_and_install_xiaoai(url: &str) -> Result<Vec<String>> {
 
 /// 根据所选安装包安装小米电脑管家 / 小米互联：自动识别产品、校验共存、启动安装。
 ///
-/// 所有管家/互联安装包都通过唯一安装启动通道部署设备代理并启动；6.0 仅在运行期不再使用设备伪装。
+/// 安装器退出后只读取当前版本。返回零或发现现有目录均不能证明本次安装完成。
 pub fn install_from_path(installer: &Path) -> Result<Vec<String>> {
     InstallerFamily::Manager.install(installer)
 }
@@ -163,31 +163,47 @@ fn install_manager(installer: &Path) -> Result<Vec<String>> {
     );
     let pid = crate::patches::installer_launcher::launch_installer(installer)?;
     #[cfg(windows)]
-    install::wait::wait_for_manager(pid).context("安装阶段的设置可能保留，请核实安装结果")?;
-    // CLI 没有常驻状态页，也需要展示退出后实际探测到的版本。
+    let exit_code =
+        install::wait::wait_for_manager(pid).context("安装阶段的设置可能保留，请核实安装结果")?;
+    #[cfg(not(windows))]
+    let exit_code = None;
+    // 安装可能被取消或转交给其他服务。重新探测版本，不能据此改动已有运行目录。
     let detected = match kind {
-        pc_manager_installer::InstallerKind::XiaomiPcManager => {
-            install::find_install_root().and_then(|root| install::manager_version_dir(&root).ok())
-        }
+        pc_manager_installer::InstallerKind::XiaomiPcManager => install::find_install_root()
+            .as_deref()
+            .map(install::manager_version_dir)
+            .transpose(),
         pc_manager_installer::InstallerKind::PcContinuity => install::find_pc_continuity_root()
-            .and_then(|root| install::latest_version_dir(&root).ok()),
+            .as_deref()
+            .map(install::latest_version_dir)
+            .transpose(),
     };
     Ok(vec![
         format!(
-            "{}安装器已退出，请确认安装结果：{} (PID {pid})",
+            "{}安装器已退出：{} (PID {pid})",
             kind.label(),
             installer.display()
         ),
-        match detected {
-            Some(dir) => format!("  当前检测到版本目录：{}", dir.display()),
-            None => "  尚未检测到版本目录，请检查安装结果。".into(),
-        },
+        describe_install_result(exit_code, detected),
         format!(
             "  安装阶段的 {} 和机型设置 SpoofDevice={} 不会随安装器退出自动清除。",
             device::PROXY_DLL_NAME,
             devicelist::default_code()
         ),
     ])
+}
+
+fn describe_install_result(exit_code: Option<u32>, detected: Result<Option<PathBuf>>) -> String {
+    let hint = match exit_code {
+        Some(0) => "请核实安装结果",
+        Some(1641 | 3010) => "安装器请求重启，请在重启后核实安装结果",
+        _ => "未确认安装结果，请手动核实",
+    };
+    match detected {
+        Ok(Some(dir)) => format!("  当前检测到版本目录：{}。{hint}。", dir.display()),
+        Ok(None) => format!("  尚未检测到版本目录。{hint}。"),
+        Err(error) => format!("  读取版本目录失败：{error:#}。{hint}。"),
+    }
 }
 
 /// 安装超级小爱，等待安装器退出后向最新版本目录部署专用代理。
@@ -261,4 +277,29 @@ pub fn ensure_install_allowed(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_directory_does_not_prove_an_install_succeeded() {
+        for code in [Some(0), None, Some(1641), Some(3010)] {
+            let report = describe_install_result(code, Ok(Some("6.0.2.47".into())));
+            assert!(report.contains("6.0.2.47") && report.contains("核实"));
+            assert_eq!(report.contains("重启"), matches!(code, Some(1641 | 3010)));
+            assert_eq!(report.contains("未确认"), code.is_none());
+            assert!(!report.contains("安装成功"));
+        }
+    }
+
+    #[test]
+    fn distinguishes_missing_installation_from_failed_detection() {
+        let missing = describe_install_result(Some(0), Ok(None));
+        let error = describe_install_result(Some(0), Err(anyhow::anyhow!("拒绝访问")));
+        assert!(missing.contains("尚未检测到"));
+        assert!(error.contains("读取版本目录失败") && error.contains("拒绝访问"));
+        assert!(!error.contains("尚未检测到"));
+    }
 }

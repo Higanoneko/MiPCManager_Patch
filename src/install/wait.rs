@@ -19,7 +19,8 @@ use windows_sys::Win32::{
 };
 
 /// 启动器只返回 PID。拿到句柄后始终观察同一进程，即使 PID 随后被复用。
-pub(crate) fn wait_for_manager(pid: u32) -> Result<()> {
+/// 返回引导进程的退出码。若拿到 PID 时进程已经结束，保留未知状态。
+pub(crate) fn wait_for_manager(pid: u32) -> Result<Option<u32>> {
     diagnostics::record(
         "process.started",
         json!({"pid": pid, "family": InstallerFamily::Manager}),
@@ -67,7 +68,7 @@ pub(crate) fn wait_for_manager(pid: u32) -> Result<()> {
             "安装程序已取消或未成功完成（退出码 {code}）"
         );
     }
-    Ok(())
+    Ok(code)
 }
 
 fn product_roots(family: InstallerFamily) -> Vec<PathBuf> {
