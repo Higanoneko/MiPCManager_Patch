@@ -20,6 +20,16 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7 for integrated builds.' }
 . (Join-Path $PSScriptRoot 'LocalRelease.ps1')
+function Assert-MiDropFileVersion {
+    param([string]$Path, [string]$ExpectedVersion)
+    $name = [IO.Path]::GetFileName($Path)
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.ProductName -cne 'MIPCPlus' -or $info.OriginalFilename -cne $name -or
+        $info.ProductVersion -cne $ExpectedVersion -or $info.FileVersion -cne $ExpectedVersion) {
+        throw "Incorrect Windows file properties in $name (expected MIPCPlus $ExpectedVersion)"
+    }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
 $verify = Join-Path $PSScriptRoot 'Verify.ps1'
 $oldPayload = $env:MIPCM_MIDROP_PAYLOAD
@@ -78,6 +88,9 @@ try {
             'Logo.png' = Join-Path $repo 'assets\MiDrop.png'
             'MiDrop.ico' = Join-Path $repo 'assets\MiDrop.ico'
         }
+        foreach ($name in 'mipcplus_midrop.dll', 'MiDropShare.exe') {
+            Assert-MiDropFileVersion $inputs[$name] $version
+        }
         foreach ($entry in (Get-ChildItem -LiteralPath $layout -Force)) {
             if (!$inputs.Contains($entry.Name) -or $entry.PSIsContainer -or
                 ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -135,11 +148,7 @@ try {
     $msix = $content.GetString([IO.File]::ReadAllBytes($payload))
     $der = if ($certPath) { $content.GetString([IO.File]::ReadAllBytes($certPath)) }
     foreach ($name in 'MIPCPlus_CLI.exe', 'MIPCPlus_GUI.exe') {
-        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($files[$name])
-        if ($info.ProductName -cne 'MIPCPlus' -or $info.OriginalFilename -cne $name -or
-            $info.ProductVersion -cne $version -or $info.FileVersion -cne $version) {
-            throw "Incorrect Windows file properties in $name"
-        }
+        Assert-MiDropFileVersion $files[$name] $version
         $exe = $content.GetString([IO.File]::ReadAllBytes($files[$name]))
         if (!$exe.Contains($msix, [StringComparison]::Ordinal) -or
             ($der -and !$exe.Contains($der, [StringComparison]::Ordinal))) {

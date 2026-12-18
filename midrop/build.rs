@@ -11,9 +11,11 @@ fn main() {
         );
         // 系统从分享进程读取图标时，也使用与资源管理器相同的互传图标。
         println!("cargo:rerun-if-changed=MiDropShare.rc");
+        println!("cargo:rerun-if-changed=mipcplus_midrop.rc");
         println!("cargo:rerun-if-changed=../assets/MiDrop.ico");
         println!("cargo:rerun-if-changed=../resources/version.rcinc");
         println!("cargo:rerun-if-changed=../resources/windows.rs");
-        windows::embed("MiDropShare.rc", "MiDropShare");
+        windows::embed("MiDropShare.rc", "MiDropShare.exe");
+        windows::embed("mipcplus_midrop.rc", "mipcplus_midrop.dll");
     }
 }

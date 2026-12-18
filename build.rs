@@ -24,16 +24,16 @@ fn main() {
 
     // CLI：仅 requireAdministrator。
     #[cfg(feature = "cli")]
-    windows::embed("resources/mipcplus_cli.rc", "MIPCPlus_CLI");
+    windows::embed("resources/mipcplus_cli.rc", "MIPCPlus_CLI.exe");
 
     // GUI：requireAdministrator + Common Controls v6（现代主题）。
     // 设置 MIPCM_SKIP_GUI_MANIFEST=1 可跳过（便于本机无 UAC 冒烟测试）。
     #[cfg(feature = "gui")]
     if std::env::var_os("MIPCM_SKIP_GUI_MANIFEST").is_none() {
-        windows::embed("resources/mipcplus_gui.rc", "MIPCPlus_GUI");
+        windows::embed("resources/mipcplus_gui.rc", "MIPCPlus_GUI.exe");
     } else {
         // 仍嵌入图标 + Common Controls v6，但不强制管理员，便于自动化冒烟。
-        windows::embed("resources/mipcplus_gui_test.rc", "MIPCPlus_GUI");
+        windows::embed("resources/mipcplus_gui_test.rc", "MIPCPlus_GUI.exe");
     }
 }
 

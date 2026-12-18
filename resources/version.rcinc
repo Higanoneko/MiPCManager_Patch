@@ -2,7 +2,7 @@
 FILEVERSION APP_VERSION
 PRODUCTVERSION APP_VERSION
 FILEOS 0x40004L
-FILETYPE 0x1L
+FILETYPE APP_FILE_TYPE
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -11,7 +11,7 @@ BEGIN
             VALUE "CompanyName", "Higanoneko"
             VALUE "FileDescription", APP_DESCRIPTION
             VALUE "FileVersion", APP_VERSION_TEXT
-            VALUE "OriginalFilename", APP_EXE
+            VALUE "OriginalFilename", APP_FILENAME
             VALUE "ProductName", "MIPCPlus"
             VALUE "ProductVersion", APP_VERSION_TEXT
         END

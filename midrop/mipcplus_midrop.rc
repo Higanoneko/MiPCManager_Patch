@@ -1,0 +1,3 @@
+#define APP_DESCRIPTION "MIPCPlus MiDrop Shell Extension"
+#include "mipcplus_midrop.h"
+#include "../resources/version.rcinc"
