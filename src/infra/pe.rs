@@ -180,25 +180,6 @@ impl<B: AsRef<[u8]>> PeImage<B> {
         (0..self.num_sections).map(|i| self.section(i)).collect()
     }
 
-    /// 读取第 `i` 个节的名称。名称最多 8 字节，按 PE 约定以 NUL 截断。
-    pub fn section_name(&self, i: usize) -> Option<&str> {
-        if i >= self.num_sections {
-            return None;
-        }
-        // parse_inner 已验证整个节表的长度。节表之后的文件内容不能作为节名读取。
-        let start = self.section_table_offset + i * SECTION_HEADER_SIZE;
-        let raw = self.data.as_ref().get(start..start + 8)?;
-        let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
-        std::str::from_utf8(&raw[..end]).ok()
-    }
-}
-
-impl PeImage {
-    fn set_opt_u32(&mut self, field: usize, v: u32) {
-        self.data[self.opt_offset + field..self.opt_offset + field + 4]
-            .copy_from_slice(&v.to_le_bytes());
-    }
-
     /// RVA → 文件偏移。
     pub fn rva_to_offset(&self, rva: u32) -> Option<usize> {
         self.rva_range(rva, 1).map(|range| range.start)
@@ -217,6 +198,38 @@ impl PeImage {
             }
         }
         None
+    }
+
+    /// 文件偏移 → RVA，只接受节内实际存在的文件数据。
+    pub fn offset_to_rva(&self, offset: usize) -> Option<u32> {
+        (0..self.num_sections).find_map(|i| {
+            let section = self.section(i);
+            section_rva(
+                section.virtual_address,
+                section.raw_pointer as usize,
+                section.raw_size as usize,
+                offset,
+            )
+        })
+    }
+
+    /// 读取第 `i` 个节的名称。名称最多 8 字节，按 PE 约定以 NUL 截断。
+    pub fn section_name(&self, i: usize) -> Option<&str> {
+        if i >= self.num_sections {
+            return None;
+        }
+        // parse_inner 已验证整个节表的长度。节表之后的文件内容不能作为节名读取。
+        let start = self.section_table_offset + i * SECTION_HEADER_SIZE;
+        let raw = self.data.as_ref().get(start..start + 8)?;
+        let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
+        std::str::from_utf8(&raw[..end]).ok()
+    }
+}
+
+impl PeImage {
+    fn set_opt_u32(&mut self, field: usize, v: u32) {
+        self.data[self.opt_offset + field..self.opt_offset + field + 4]
+            .copy_from_slice(&v.to_le_bytes());
     }
 
     /// 读取数据目录项 (rva/offset, size)。
@@ -526,13 +539,18 @@ pub(crate) fn parse_pe_sections(pe: &[u8]) -> Result<(Vec<PeSection>, u64)> {
     Ok((sections, image_base))
 }
 
-pub(crate) fn off_to_rva(sections: &[PeSection], off: usize) -> Option<u32> {
-    for (_, va, _vsize, rawptr, rawsize) in sections {
-        if *rawptr <= off && off < *rawptr + *rawsize {
-            return Some(va + (off - rawptr) as u32);
-        }
+fn section_rva(va: u32, raw_start: usize, raw_size: usize, offset: usize) -> Option<u32> {
+    let relative = offset.checked_sub(raw_start)?;
+    if relative >= raw_size {
+        return None;
     }
-    None
+    va.checked_add(u32::try_from(relative).ok()?)
+}
+
+pub(crate) fn off_to_rva(sections: &[PeSection], off: usize) -> Option<u32> {
+    sections
+        .iter()
+        .find_map(|&(_, va, _, ptr, size)| section_rva(va, ptr, size, off))
 }
 
 #[cfg(test)]
@@ -565,6 +583,12 @@ mod tests {
         let owned = PeImage::parse(sample.clone()).unwrap();
         let address = off_to_rva(&sections, 0x213).unwrap();
         assert_eq!(owned.rva_to_offset(address), Some(0x213));
+        assert_eq!(borrowed.rva_to_offset(address), Some(0x213));
+        assert_eq!(borrowed.offset_to_rva(0x213), Some(address));
+        assert_eq!(borrowed.offset_to_rva(0x1ff), None);
+        assert_eq!(borrowed.offset_to_rva(0x240), None);
+        assert_eq!(borrowed.offset_to_rva(usize::MAX), None);
+        assert!(borrowed.rva_range(0x103f, 2).is_none());
         assert!(off_to_rva(&sections, 0x240).is_none());
         for end in [0x40, opt, opt + 2, first + 32, 0x23f] {
             assert!(parse_pe_sections(&sample[..end]).is_err());
