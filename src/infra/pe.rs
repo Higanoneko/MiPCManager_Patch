@@ -84,6 +84,13 @@ impl PeImage {
     }
 }
 
+impl<'a> PeImage<&'a [u8]> {
+    /// 借用现有字节解析只读 PE，用于状态检查等不需要复制整个文件的场景。
+    pub fn parse_ref(data: &'a [u8]) -> Result<Self> {
+        Self::parse_inner(data, false)
+    }
+}
+
 /// 纯读取既可借用现有字节，也可与后续编辑共用同一个缓冲区。
 impl<B: AsRef<[u8]>> PeImage<B> {
     fn parse_inner(input: B, allow_pe32: bool) -> Result<Self> {
@@ -171,6 +178,18 @@ impl<B: AsRef<[u8]>> PeImage<B> {
 
     pub fn sections(&self) -> Vec<Section> {
         (0..self.num_sections).map(|i| self.section(i)).collect()
+    }
+
+    /// 读取第 `i` 个节的名称。名称最多 8 字节，按 PE 约定以 NUL 截断。
+    pub fn section_name(&self, i: usize) -> Option<&str> {
+        if i >= self.num_sections {
+            return None;
+        }
+        // parse_inner 已验证整个节表的长度。节表之后的文件内容不能作为节名读取。
+        let start = self.section_table_offset + i * SECTION_HEADER_SIZE;
+        let raw = self.data.as_ref().get(start..start + 8)?;
+        let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
+        std::str::from_utf8(&raw[..end]).ok()
     }
 }
 
@@ -539,6 +558,10 @@ mod tests {
         let (sections, base) = parse_pe_sections(&sample).unwrap();
         assert_eq!(base, 0x140000000);
         assert_eq!(sections[0].0, b".data\0\0\0");
+        let borrowed = PeImage::parse_ref(&sample).unwrap();
+        assert_eq!(borrowed.section_name(0), Some(".data"));
+        assert_eq!(borrowed.section_name(1), None);
+        assert_eq!(borrowed.section_name(usize::MAX), None);
         let owned = PeImage::parse(sample.clone()).unwrap();
         let address = off_to_rva(&sections, 0x213).unwrap();
         assert_eq!(owned.rva_to_offset(address), Some(0x213));
