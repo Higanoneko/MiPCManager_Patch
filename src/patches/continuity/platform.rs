@@ -1,45 +1,77 @@
 //! 操作系统适配层。任务只运行内嵌的固定检查，不执行来自用户可写目录的程序或脚本。
 use super::*;
 #[cfg(windows)]
-use crate::infra::{powershell, service};
-use anyhow::{bail, ensure};
+use crate::infra::{
+    scheduler::{self, LogonTask, Status as TaskStatus},
+    service, system,
+};
+#[cfg(not(windows))]
+use anyhow::bail;
+#[cfg(windows)]
+use anyhow::ensure;
 
 pub(super) struct System;
 
-#[cfg(windows)]
-const TASK: &str = include_str!("task.ps1");
+// 仅 Windows 登录时运行固定自检。工具本身不创建脚本进程，移动便携版不影响已注册任务。
 #[cfg(windows)]
 const CHECK: &str = include_str!("logon.ps1");
 
 #[cfg(windows)]
-fn arguments() -> String {
+fn arguments(previous: bool) -> String {
     let body = CHECK.replace('\r', "");
-    format!("-NoLogo -NoProfile -NonInteractive -Command \"{body}\"")
+    let style = if previous { "" } else { " -WindowStyle Hidden" };
+    format!("-NoLogo -NoProfile -NonInteractive{style} -Command \"{body}\"")
 }
 
 #[cfg(windows)]
-fn task(root: &Path, mode: &'static str) -> Result<String> {
-    let program = powershell::system_powershell_path()?;
+fn classify(current: TaskStatus, previous: TaskStatus) -> Guard {
+    use TaskStatus::*;
+    match (current, previous) {
+        (Missing, Missing) => Guard::Absent,
+        (Matching, Missing) | (Missing, Matching) => Guard::Owned,
+        _ => Guard::Other,
+    }
+}
+
+#[cfg(windows)]
+fn task(root: &Path, change: Option<bool>) -> Result<Guard> {
+    let program = system::windows_dir()?.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let root = std::path::absolute(root)?;
-    let args = arguments();
-    let output = powershell::run_with_env(
-        TASK,
-        &[
-            (
-                "MIPCM_GUARD_TASK",
-                LOGON_TASK_NAME.trim_start_matches('\\').as_ref(),
-            ),
-            (
-                "MIPCM_GUARD_PREVIOUS",
-                PREVIOUS_LOGON_TASK_NAME.trim_start_matches('\\').as_ref(),
-            ),
-            ("MIPCM_GUARD_PROGRAM", program.as_os_str()),
-            ("MIPCM_GUARD_ARGUMENTS", args.as_ref()),
-            ("MIPCM_GUARD_ROOT", root.as_os_str()),
-            ("MIPCM_GUARD_MODE", mode.as_ref()),
-        ],
-    )?;
-    Ok(output.trim().to_owned())
+    let args = arguments(false);
+    let old_args = arguments(true);
+    let definition = |name: &'static str, prefix: &str| LogonTask {
+        name: name.trim_start_matches('\\'),
+        description: format!(
+            "{prefix} | Check Xiaomi continuity after sign-in | {}",
+            root.display()
+        ),
+        program: &program,
+        arguments: &args,
+        previous_arguments: &old_args,
+        delay: "PT15S",
+    };
+    let current = definition(LOGON_TASK_NAME, "MIPCPlus");
+    let previous = definition(PREVIOUS_LOGON_TASK_NAME, "MiPCM Patch 3.0");
+    scheduler::with_scheduler(|tasks| {
+        let now = tasks.status(&current)?;
+        let old = tasks.status(&previous)?;
+        let guard = classify(now, old);
+        match (change, guard) {
+            (Some(true), Guard::Absent) => {
+                tasks.create(&current)?;
+                Ok(Guard::Owned)
+            }
+            (Some(false), Guard::Owned) => {
+                tasks.remove(if now == TaskStatus::Matching {
+                    &current
+                } else {
+                    &previous
+                })?;
+                Ok(Guard::Absent)
+            }
+            _ => Ok(guard),
+        }
+    })
 }
 
 #[cfg(windows)]
@@ -57,20 +89,12 @@ impl Host for System {
         service::start(member.name())
     }
     fn guard(&self, root: &Path) -> Result<Guard> {
-        match task(root, "query")?.as_str() {
-            "owned" => Ok(Guard::Owned),
-            "other" => Ok(Guard::Other),
-            "absent" => Ok(Guard::Absent),
-            _ => bail!("登录检查任务状态未知"),
-        }
+        task(root, None)
     }
     fn set_guard(&self, root: &Path, enable: bool) -> Result<()> {
-        let result = task(root, if enable { "create" } else { "remove" })?;
+        let state = task(root, Some(enable))?;
         ensure!(
-            matches!(
-                (enable, result.as_str()),
-                (true, "owned") | (false, "absent" | "removed")
-            ),
+            state == if enable { Guard::Owned } else { Guard::Absent },
             "未修改其它来源的同名任务"
         );
         Ok(())
@@ -117,37 +141,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_task_scripts_and_compare_offline_signals_with_rust() {
-        // 只解析注册脚本。登录脚本仅定义函数，不进入服务查询、互斥或启停入口。
-        let (functions, _) = CHECK.split_once("# Task entry").unwrap();
+    fn previous_names_are_not_duplicated_or_taken_over() {
+        use TaskStatus::*;
+        assert_eq!(classify(Missing, Missing), Guard::Absent);
+        for (current, previous) in [(Missing, Matching), (Matching, Missing)] {
+            assert_eq!(classify(current, previous), Guard::Owned);
+        }
+        for (current, previous) in [
+            (Matching, Matching),
+            (Missing, Other),
+            (Other, Missing),
+            (Matching, Other),
+        ] {
+            assert_eq!(classify(current, previous), Guard::Other);
+        }
+    }
+
+    #[test]
+    fn fixed_task_is_portable_and_keeps_the_previous_identity() {
         assert!(CHECK.contains(LOCK));
         assert!(!CHECK.contains('"'));
-        assert!(arguments().len() < 8192);
-        let mock = r#"
-$null = [System.ServiceProcess.ServiceController]
-$null = [System.Management.ManagementObjectSearcher]
-$null = [scriptblock]::Create($env:MIPCM_TEST_SCRIPT)
-$null = [scriptblock]::Create($env:MIPCM_TEST_ACTION)
-foreach ($text in @(
-    'MiAccountImpl::RefreshAccountRegion: get account region timeout',
-    'SetAdvertisingConfig set account_id=0000,',
-    'SetAdvertisingConfig set account_id=00001',
-    ('this_account_id=[0000]' + [char]10 + 'MiAccountBase::OnAccountLogin'),
-    ('MiAccountBase::OnAccountLogout' + [char]10 + 'this_account_id=[0000]'),
-    'no marker'
-)) { Test-ContinuitySignal $text }
-"#;
-        let result = powershell::run_with_env(
-            &format!("{functions}\n{mock}"),
-            &[
-                ("MIPCM_TEST_SCRIPT", TASK.as_ref()),
-                ("MIPCM_TEST_ACTION", CHECK.as_ref()),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            result.lines().collect::<Vec<_>>(),
-            ["True", "True", "False", "False", "False", "False"]
-        );
+        let args = arguments(false);
+        assert!(args.len() < 8192);
+        assert!(args.contains("-WindowStyle Hidden"));
+        assert_eq!(args.replace(" -WindowStyle Hidden", ""), arguments(true));
     }
 }

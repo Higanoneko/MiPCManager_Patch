@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 use windows::{
     Foundation::Uri,
     Management::Deployment::{DeploymentOptions, DeploymentResult, PackageManager},
-    Win32::{
-        System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-        UI::Shell::UrlCreateFromPathW,
-    },
+    Win32::UI::Shell::UrlCreateFromPathW,
     core::{HSTRING, PWSTR},
 };
 
@@ -24,17 +21,7 @@ pub(crate) struct Package {
 pub(crate) fn with_manager<T: Send + 'static>(
     action: impl FnOnce(&Packages) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    std::thread::Builder::new()
-        .spawn(move || {
-            unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-            let result = PackageManager::new()
-                .map_err(anyhow::Error::from)
-                .and_then(|manager| action(&Packages(manager)));
-            unsafe { RoUninitialize() };
-            result
-        })?
-        .join()
-        .map_err(|_| anyhow::anyhow!("Windows 应用包管理线程异常结束"))?
+    super::com::with_mta(move || action(&Packages(PackageManager::new()?)))
 }
 
 pub(crate) struct Packages(PackageManager);

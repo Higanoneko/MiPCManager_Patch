@@ -27,8 +27,8 @@ required-features = ["gui"]
 
 [features]
 default = ["cli", "gui"]
-cli = ["dep:ratatui", "dep:crossterm", "dep:unicode-segmentation"]
-gui = ["dep:slint", "dep:slint-build", "dep:rfd"]
+cli = ["dep:embed-resource", "dep:ratatui", "dep:crossterm", "dep:unicode-segmentation"]
+gui = ["dep:embed-resource", "dep:slint", "dep:slint-build", "dep:rfd"]
 
 [dependencies]
 anyhow = "1"
@@ -52,6 +52,12 @@ tempfile = "3"
 windows = { version = "0.62", features = [
     "ApplicationModel",
     "Management_Deployment",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
     "Win32_System_WinRT",
     "Win32_UI_Shell",
 ] }
@@ -60,13 +66,16 @@ sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Rpc",
     "Win32_System_Services",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
@@ -80,7 +89,7 @@ i-slint-backend-testing = { version = "1.18", features = ["renderer-software"] }
 png = "0.18"
 
 [build-dependencies]
-embed-resource = "3.0.12"
+embed-resource = { version = "3.0.12", optional = true }
 sha2 = "0.10"
 slint-build = { version = "1.18", optional = true }
 

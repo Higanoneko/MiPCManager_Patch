@@ -2,14 +2,15 @@
 //!
 //! 卸载为不可逆操作，调用方需在执行前获取用户确认。
 
-use crate::infra::powershell::{decode_console_bytes, run_powershell, system32_tool_path};
+#[cfg(windows)]
+use crate::{
+    infra::{appx, service, system},
+    patches::midrop::{LEGACY_NAME, LEGACY_PUBLISHER},
+};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-
-/// MiDrop Ext MSIX 包名称。
-const MSIX_PACKAGE_NAME: &str = "5f71dad9-3e77-4ada-9fad-12c2e761288f";
 
 /// PcContinuity 相关服务。
 const PC_CONTINUITY_SERVICES: &[&str] = &["MiPcContinuityService", "micont_service"];
@@ -46,52 +47,44 @@ const CONTINUITY_PROGRAM_DATA_SUBDIRS: &[&str] =
 
 // ── MSIX 包检测与卸载 ──
 
-/// 检测 MiDrop Ext MSIX 包是否已安装。
-/// 返回 `Some(PackageFullName)` 或 `None`。
-#[cfg(windows)]
+/// 只识别当前用户的原版独立扩展。按发布者和包名查询，与互传状态检测保持一致。
 pub fn detect_msix() -> Result<Option<String>> {
-    let script = format!(
-        "Get-AppxPackage -Name '{MSIX_PACKAGE_NAME}' | Select-Object -ExpandProperty PackageFullName"
-    );
-    let output = run_powershell(&script)?;
-    let name = output.trim().to_string();
-    if name.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(name))
-    }
+    #[cfg(windows)]
+    return appx::with_manager(|packages| {
+        Ok(packages
+            .query(LEGACY_NAME, LEGACY_PUBLISHER)?
+            .map(|p| p.full_name))
+    });
+    #[cfg(not(windows))]
+    bail!("MSIX 仅支持 Windows")
 }
 
-/// 按 PackageFullName 卸载 MSIX 包。
-pub fn remove_msix(package_full_name: &str) -> Result<()> {
-    let script = format!("Remove-AppxPackage -Package '{package_full_name}'");
-    run_powershell(&script)?;
-    Ok(())
-}
-
-// ── 资源管理器重启 ──
-
-/// 重启 Windows 资源管理器（explorer.exe）。
 #[cfg(windows)]
-pub fn restart_explorer() -> Result<()> {
-    Command::new("taskkill")
-        .args(["/f", "/im", "explorer.exe"])
-        .status()
-        .context("无法结束 explorer.exe")?;
-    // 短暂等待确保进程退出
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    Command::new("explorer.exe")
-        .spawn()
-        .context("无法启动 explorer.exe")?;
-    Ok(())
+pub fn remove_msix(package_full_name: &str) -> Result<()> {
+    let expected = package_full_name.to_owned();
+    appx::with_manager(move |packages| {
+        let current = packages.query(LEGACY_NAME, LEGACY_PUBLISHER)?;
+        anyhow::ensure!(
+            current.as_ref().is_some_and(|p| p.full_name == expected),
+            "旧版 MiDrop Ext 已变化，请刷新后重试"
+        );
+        packages.remove(&expected)
+    })
 }
 
 #[cfg(not(windows))]
+pub fn remove_msix(_: &str) -> Result<()> {
+    bail!("MSIX 仅支持 Windows")
+}
+
 pub fn restart_explorer() -> Result<()> {
+    #[cfg(windows)]
+    return system::restart_explorer();
+    #[cfg(not(windows))]
     bail!("资源管理器重启仅支持 Windows")
 }
 
-// ── 服务管理（经由 System32\sc.exe，兼容 PowerShell 5.1 环境） ──
+// ── 服务管理 ──
 
 fn validate_service_name(name: &str) -> Result<()> {
     if name.is_empty()
@@ -107,58 +100,19 @@ fn validate_service_name(name: &str) -> Result<()> {
 /// 检查 Windows 服务是否存在。
 pub fn service_exists(name: &str) -> Result<bool> {
     validate_service_name(name)?;
-    let sc = system32_tool_path("sc.exe")?;
-    let out = Command::new(&sc)
-        .args(["query", name])
-        .output()
-        .with_context(|| format!("调用 sc.exe query {name} 失败"))?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1060) => Ok(false),
-        other => {
-            let stdout = decode_console_bytes(&out.stdout);
-            let stderr = decode_console_bytes(&out.stderr);
-            let detail = format!("{stdout}\n{stderr}").trim().to_string();
-            bail!("查询服务 {name} 状态失败（退出码 {other:?}）：{detail}");
-        }
-    }
+    #[cfg(windows)]
+    return service::exists(name).with_context(|| format!("查询服务 {name} 失败"));
+    #[cfg(not(windows))]
+    bail!("服务管理仅支持 Windows")
 }
 
-/// 删除 Windows 服务。返回 `Ok(true)` 表示已删除或已标记待删除，`Ok(false)` 表示服务不存在。
+/// 服务已删除或进入待删除状态时返回 true。服务不存在时返回 false。
 pub fn remove_service(name: &str) -> Result<bool> {
     validate_service_name(name)?;
-    if !service_exists(name)? {
-        return Ok(false);
-    }
-    let sc = system32_tool_path("sc.exe")?;
-    // 先尝试停止服务（1062 表示服务尚未运行，可忽略）。
-    let _ = Command::new(&sc).args(["stop", name]).output();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        let q = Command::new(&sc).args(["query", name]).output();
-        if let Ok(out) = q {
-            let text = decode_console_bytes(&out.stdout);
-            if text.contains("STOPPED") || out.status.code() == Some(1060) {
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-
-    let del = Command::new(&sc)
-        .args(["delete", name])
-        .output()
-        .with_context(|| format!("调用 sc.exe delete {name} 失败"))?;
-    match del.status.code() {
-        Some(0) | Some(1072) => Ok(true),
-        Some(1060) => Ok(false),
-        other => {
-            let stdout = decode_console_bytes(&del.stdout);
-            let stderr = decode_console_bytes(&del.stderr);
-            let detail = format!("{stdout}\n{stderr}").trim().to_string();
-            bail!("删除服务 {name} 失败（退出码 {other:?}）：{detail}");
-        }
-    }
+    #[cfg(windows)]
+    return service::remove(name).with_context(|| format!("删除服务 {name} 失败"));
+    #[cfg(not(windows))]
+    bail!("服务管理仅支持 Windows")
 }
 
 // ── 产品卸载 ──

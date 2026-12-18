@@ -1,6 +1,7 @@
 //! 小米电脑管家安装目录定位、版本目录解析、进程关闭与文件备份/还原。
 
 pub(crate) mod diagnostics;
+mod download;
 mod manager;
 pub(crate) use manager::ManagerSeries;
 pub use manager::{is_manager_60, manager_version_dir};
@@ -171,10 +172,15 @@ pub fn parse_version(s: &str) -> Option<Vec<u64>> {
 /// 按进程名（不含扩展名，大小写不敏感）结束进程。返回被结束的进程数。
 #[cfg(windows)]
 pub fn kill_by_names(names: &[&str]) -> usize {
-    use sysinfo::System;
+    use crate::infra::system::close_application;
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     let mut sys = System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
     let current_pid = sysinfo::get_current_pid().ok();
     let mut killed = 0;
     for proc in sys.processes().values() {
@@ -184,7 +190,15 @@ pub fn kill_by_names(names: &[&str]) -> usize {
         let pname = proc.name().to_string_lossy();
         let stem = pname.strip_suffix(".exe").unwrap_or(&pname);
         let known_name = names.iter().any(|n| n.eq_ignore_ascii_case(stem));
-        if known_name && proc.kill() {
+        if known_name
+            && let Some(image) = proc.exe()
+            && close_application(proc.pid().as_u32(), image, || {
+                image
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(proc.name()))
+            })
+            .is_ok()
+        {
             killed += 1;
         }
     }

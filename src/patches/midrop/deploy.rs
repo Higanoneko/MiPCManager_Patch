@@ -20,7 +20,6 @@ const NAME: &str = "Higanoneko.MIPCPlus.MiDropExt";
 const PREVIOUS: &str = "Higanoneko.MiPCM.MiDropExt";
 const PUBLISHER: &str = "CN=Higanoneko";
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".0");
-const LEGACY: &str = "5f71dad9-3e77-4ada-9fad-12c2e761288f";
 // 保持与改名前的进程互斥，避免两代工具同时改注册。
 const LOCK: &str = r"Local\MiPCM.MiDropExt.Deployment";
 
@@ -115,7 +114,9 @@ pub(crate) fn trust_certificate(confirmed_sha256: &str) -> Result<PatchOutcome> 
 fn inspect(host: &Packages, root: &Path) -> Result<Status> {
     let package = host.package()?;
     let previous = host.previous()?;
-    let legacy = host.query(LEGACY, "CN=cnbluefire")?.is_some();
+    let legacy = host
+        .query(super::LEGACY_NAME, super::LEGACY_PUBLISHER)?
+        .is_some();
     let healthy = package.as_ref().is_some_and(|item| {
         !item.development && item.healthy && (EMBEDDED.is_none() || same(item))
     });

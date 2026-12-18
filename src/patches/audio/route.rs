@@ -1,4 +1,5 @@
-use crate::infra::powershell::run_powershell;
+#[cfg(windows)]
+use crate::infra::network::{self, Route, WifiAddress};
 use crate::install;
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs;
@@ -8,7 +9,8 @@ use std::path::{Path, PathBuf};
 // ── Wi-Fi 本地子网路由（原 audio_wifi_route）─────────────────────
 
 const WIFI_ROUTE_STATE_FILE: &str = ".mipcm_audio_wifi_route";
-const WIFI_ROUTE_METRIC: u32 = 1;
+#[cfg(windows)]
+const WIFI_ROUTE_METRIC: u16 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WifiSubnet {
@@ -102,71 +104,67 @@ pub fn wifi_route_state(version_dir: &Path) -> String {
     }
 }
 
+#[cfg(windows)]
 fn discover_wifi_subnet() -> Result<Option<WifiSubnet>> {
-    // `InterfaceType` 是 IANA IfType：71 = IEEE 802.11。使用数值而非本地化名称。
-    // 仅选择物理、已连接且拥有可用 IPv4 地址的无线接口。
-    let script = r#"
-$wifi = Get-NetAdapter -Physical -ErrorAction Stop |
-    Where-Object {
-        $interfaceType = if ($null -ne $_.InterfaceType) { [int]$_.InterfaceType } else { [int]$_.ifType }
-        $_.Status -eq 'Up' -and $interfaceType -eq 71
-    } |
-    ForEach-Object {
-        $adapter = $_
-        $ip = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object {
-                $_.IPAddress -ne '127.0.0.1' -and
-                -not $_.IPAddress.StartsWith('169.254.') -and
-                $_.PrefixLength -gt 0 -and $_.PrefixLength -lt 32 -and
-                $_.AddressState -eq 'Preferred'
-            } |
-            Select-Object -First 1
-        if ($null -ne $ip) {
-            $metric = (Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop).InterfaceMetric
-            [PSCustomObject]@{ Index = [int]$adapter.ifIndex; Address = $ip.IPAddress; Prefix = [int]$ip.PrefixLength; Metric = [int]$metric }
-        }
-    } |
-    Sort-Object Metric, Index |
-    Select-Object -First 1
-if ($null -ne $wifi) { '{0}|{1}|{2}' -f $wifi.Index, $wifi.Address, $wifi.Prefix }
-"#;
-    let output = run_powershell(script).context("查询 Wi-Fi IPv4 接口失败")?;
-    let Some(line) = output.lines().map(str::trim).find(|line| !line.is_empty()) else {
-        return Ok(None);
-    };
-    parse_wifi_subnet(line).map(Some)
+    select_wifi_subnet(network::wifi_addresses().context("查询 Wi-Fi IPv4 接口失败")?)
 }
 
-fn add_route(route: &WifiSubnet) -> Result<bool> {
-    // `New-NetRoute` 会默认同时写入 ActiveStore 和 PersistentStore。
-    // 虽然 PowerShell 接受 `-PolicyStore PersistentStore` 的参数绑定，但 Windows
-    // 网络提供程序会以 ERROR_INVALID_PARAMETER (87) 拒绝该值。
-    let script = format!(
-        "$existing = Get-NetRoute -PolicyStore PersistentStore -DestinationPrefix '{}' -InterfaceIndex {} -NextHop '0.0.0.0' -ErrorAction SilentlyContinue | Where-Object {{ $_.RouteMetric -eq {} }} | Select-Object -First 1; if ($null -ne $existing) {{ 'existing' }} else {{ New-NetRoute -DestinationPrefix '{}' -InterfaceIndex {} -NextHop '0.0.0.0' -RouteMetric {} -ErrorAction Stop | Out-Null; 'created' }}",
-        route.prefix,
-        route.interface_index,
-        WIFI_ROUTE_METRIC,
-        route.prefix,
-        route.interface_index,
-        WIFI_ROUTE_METRIC
-    );
-    let output = run_powershell(&script)
-        .with_context(|| format!("添加 Wi-Fi 本地路由 {} 失败", route.prefix))?;
-    match output.trim() {
-        "created" => Ok(true),
-        "existing" => Ok(false),
-        other => bail!("添加 Wi-Fi 本地路由未返回预期结果：{other}"),
+#[cfg(windows)]
+fn select_wifi_subnet(addresses: Vec<WifiAddress>) -> Result<Option<WifiSubnet>> {
+    addresses
+        .into_iter()
+        .filter(|ip| {
+            ip.index != 0
+                && (1..32).contains(&ip.prefix)
+                && !ip.address.is_loopback()
+                && !ip.address.is_link_local()
+                && !ip.address.is_unspecified()
+                && !ip.address.is_multicast()
+        })
+        .min_by_key(|ip| (ip.metric, ip.index))
+        .map(|ip| {
+            Ok(WifiSubnet {
+                interface_index: ip.index,
+                prefix: ipv4_prefix(ip.address, ip.prefix)?,
+            })
+        })
+        .transpose()
+}
+
+#[cfg(windows)]
+impl WifiSubnet {
+    fn route(&self) -> Route<'_> {
+        Route {
+            index: self.interface_index,
+            prefix: &self.prefix,
+            metric: WIFI_ROUTE_METRIC,
+        }
     }
 }
 
+fn add_route(route: &WifiSubnet) -> Result<bool> {
+    #[cfg(windows)]
+    return route
+        .route()
+        .add()
+        .with_context(|| format!("添加 Wi-Fi 本地路由 {} 失败", route.prefix));
+    #[cfg(not(windows))]
+    bail!("仅支持 Windows 路由：{}", route.prefix)
+}
+
 fn remove_route(route: &RouteState) -> Result<()> {
-    let script = format!(
-        "Get-NetRoute -PolicyStore PersistentStore -DestinationPrefix '{}' -InterfaceIndex {} -NextHop '0.0.0.0' -ErrorAction SilentlyContinue | Where-Object {{ $_.RouteMetric -eq {} }} | Remove-NetRoute -PolicyStore PersistentStore -Confirm:$false -ErrorAction Stop",
-        route.prefix, route.interface_index, WIFI_ROUTE_METRIC
-    );
-    run_powershell(&script)
-        .with_context(|| format!("删除 Wi-Fi 本地路由 {} 失败", route.prefix))?;
-    Ok(())
+    #[cfg(windows)]
+    return route
+        .route()
+        .remove()
+        .with_context(|| format!("删除 Wi-Fi 本地路由 {} 失败", route.prefix));
+    #[cfg(not(windows))]
+    bail!("仅支持 Windows 路由：{}", route.prefix)
+}
+
+#[cfg(not(windows))]
+fn discover_wifi_subnet() -> Result<Option<WifiSubnet>> {
+    bail!("仅支持 Windows 路由")
 }
 
 fn wifi_route_state_path(version_dir: &Path) -> PathBuf {
@@ -197,7 +195,7 @@ fn read_wifi_route_state(path: &Path) -> Result<Option<RouteState>> {
         }
     }
     match (interface_index, prefix) {
-        (Some(interface_index), Some(prefix)) => Ok(Some(RouteState {
+        (Some(interface_index), Some(prefix)) if interface_index > 0 => Ok(Some(RouteState {
             interface_index,
             prefix,
         })),
@@ -211,32 +209,6 @@ fn remove_state_file(path: &Path) -> Result<()> {
             .with_context(|| format!("删除路由状态文件失败 {}", path.display()))?;
     }
     Ok(())
-}
-
-fn parse_wifi_subnet(line: &str) -> Result<WifiSubnet> {
-    let mut fields = line.split('|');
-    let interface_index = fields
-        .next()
-        .ok_or_else(|| anyhow!("Wi-Fi 接口查询结果缺少索引"))?
-        .parse::<u32>()
-        .context("Wi-Fi 接口索引无效")?;
-    let address = fields
-        .next()
-        .ok_or_else(|| anyhow!("Wi-Fi 接口查询结果缺少 IPv4 地址"))?
-        .parse::<Ipv4Addr>()
-        .context("Wi-Fi IPv4 地址无效")?;
-    let prefix_length = fields
-        .next()
-        .ok_or_else(|| anyhow!("Wi-Fi 接口查询结果缺少前缀长度"))?
-        .parse::<u8>()
-        .context("Wi-Fi IPv4 前缀长度无效")?;
-    if fields.next().is_some() {
-        bail!("Wi-Fi 接口查询结果格式无效");
-    }
-    Ok(WifiSubnet {
-        interface_index,
-        prefix: ipv4_prefix(address, prefix_length)?,
-    })
 }
 
 fn ipv4_prefix(address: Ipv4Addr, prefix_length: u8) -> Result<String> {
@@ -316,14 +288,36 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
-    fn parses_the_adapter_data_emitted_by_powershell() {
+    fn selects_the_best_usable_wifi_address_by_metric_then_index() {
+        let ip = |index, metric, address: &str, prefix| WifiAddress {
+            index,
+            metric,
+            address: address.parse().unwrap(),
+            prefix,
+        };
         assert_eq!(
-            parse_wifi_subnet("13|192.168.50.123|24").unwrap(),
-            WifiSubnet {
+            select_wifi_subnet(vec![
+                ip(1, 1, "169.254.0.10", 16),
+                ip(2, 1, "127.0.0.1", 8),
+                ip(3, 1, "10.0.0.3", 0),
+                ip(4, 1, "10.0.0.4", 32),
+            ])
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            select_wifi_subnet(vec![
+                ip(1, 50, "10.0.0.2", 24),
+                ip(22, 5, "10.0.1.1", 16),
+                ip(13, 5, "192.168.50.123", 24),
+            ])
+            .unwrap(),
+            Some(WifiSubnet {
                 interface_index: 13,
-                prefix: "192.168.50.0/24".to_string(),
-            }
+                prefix: "192.168.50.0/24".into()
+            })
         );
     }
 

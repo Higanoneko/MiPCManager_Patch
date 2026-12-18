@@ -68,7 +68,7 @@ pub(crate) fn with_stopped(
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use windows::{query, start, stop, write_step};
+pub(crate) use windows::{exists, query, remove, start, stop, write_step};
 
 #[cfg(test)]
 pub(crate) use tests::simulate_failed_restart;

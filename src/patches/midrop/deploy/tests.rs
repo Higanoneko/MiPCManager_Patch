@@ -293,7 +293,7 @@ fn sdk_manifest_binds_our_identity_and_never_reuses_the_legacy_class() {
     ] {
         assert!(manifest.contains(part), "missing {part}");
     }
-    assert!(!manifest.contains(LEGACY));
+    assert!(!manifest.contains(crate::patches::midrop::LEGACY_NAME));
     assert!(!manifest.contains(PREVIOUS));
     assert!(!manifest.contains("FE7A00C0-855F-4EC5-8BA3-FA45810A0402"));
     assert!(

@@ -81,7 +81,7 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 2. [配置接口](src/infra/service/windows.rs) 以一次 SCM 调用更新启动类型和依赖，单独处理延迟启动位。每一步都核对当前值和写入结果。先停依赖方，启动时反向执行。已停止的成员不列入重启清单。选择延后重启时记录当前 PID，避免下次启动后再重复重启。
 3. [恢复记录](src/patches/continuity/state.rs) 写入安装根目录的 `.mipcm_continuity_services`。v3 使用 JSON 保存首次原值、最近目标值和未完成的变更，兼容读取 PR 的 v1、v2 记录。每接手一项先原子保存记录，再写服务配置。[执行器](src/patches/continuity/transaction.rs) 发生错误时反向撤销本轮修改。回滚也失败时保留记录，下次操作先核对中间值再尝试恢复。用户后续修改和未识别的任务均不覆盖。
 4. [只读诊断](src/patches/continuity/health.rs) 仅分析当前 PID 对应的最新日志，单份上限 16 MiB。无法读取、没有明确异常、随后成功登录或主动退出时，不会触发自动重启。输出只包含诊断结论。
-5. [登录检查](src/patches/continuity/logon.ps1) 通过[任务适配器](src/patches/continuity/task.ps1) 注册为当前用户的交互式登录任务，延迟 15 秒再执行，两次复核间隔 2 秒。任务使用固定的系统 PowerShell 路径和内嵌检查逻辑，不依赖工具所在目录。操作互斥，同名任务按安装目录、用户、动作和触发器核对。`--no-logon-guard` 和 `--no-restart` 分别控制登录检查与当次重启。
+5. [任务适配器](src/infra/scheduler.rs) 通过 Windows Task Scheduler COM 查询、注册和移除当前用户的登录任务。操作互斥，按安装目录、用户 SID、执行内容和触发器核对。任务计划程序在用户登录 15 秒后才运行[固定自检脚本](src/patches/continuity/logon.ps1)，两次复核间隔 2 秒。新任务请求隐藏脚本窗口，任务本身在计划程序里可见。脚本使用系统 PowerShell 的完整路径，移动或删除便携版后仍能运行。`--no-logon-guard` 和 `--no-restart` 分别控制登录检查与当次重启。
 
 新建登录自检任务使用 `\MIPCPlus_ContinuityLogonGuard`。为兼容原有记录，工具也会按相同的用户、安装目录和执行内容核对 `\MiPCM_ContinuityLogonGuard`。两项同时存在时停止修改，避免接管不属于当前安装的任务。
 
@@ -118,6 +118,8 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 
 两块网卡在同一子网时，发现设备和建立媒体会话可能选中不同接口。[路由模块](src/patches/audio/route.rs) 只针对 Wi-Fi 本地前缀，不替换默认路由，不接管用户已有的路由。记录写入失败时尝试撤销新建路由。即使首次选择的模式与文件当前状态一致，工具也会保存两份原件，方便以后连同路由一起还原。
 
+[Windows 网络适配器](src/infra/network.rs) 通过 WMI 直接访问 `ROOT\StandardCimv2`，筛选物理 Wi-Fi 接口的可用 IPv4 地址，先按接口跃点再按接口索引排序。使用 `MSFT_NetRoute` 默认创建活动和持久条目，查询和删除时明确选择持久存储，并比对接口、目的前缀、下一跳与路由跃点。
+
 ## MiDropExt
 
 图形界面和终端共用[扩展操作映射](src/ops/midrop.rs)。全局刷新一次读取扩展状态，摘要置顶，版本、签名证书和发送客户端放在详情区。互传行只显示可执行的操作，无可用操作时保留原因提示。命令行仍可单独运行 `midrop status`。
@@ -131,6 +133,8 @@ GUI 和 TUI 将耗时操作放入后台线程，任务完成前不接收第二�
 MIPCPlus 3.0.5 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立的 COM 类和菜单标识。若检测到同一发布者的 `Higanoneko.MiPCM.MiDropExt`，先注册新版，再核对新包版本与健康状态、旧包完整身份。只有检查通过才移除旧包。若清理失败，下一次迁移只需重试清理。旧开发版回执和部署互斥锁保留原名，避免两代工具并发操作。
 
 ## 安装与卸载
+
+两个产品入口共用 [WinHTTP 下载器](src/infra/http.rs)。只接收完整的 HTTP 200 响应，未声明长度时支持分块传输。下载到目标目录内的唯一临时文件，完成时禁止覆盖已经存在的目标。旧版互传扩展按包名和发布者通过 WinRT 移除，卸载后的服务清理直接使用 Windows 服务控制管理器。
 
 [产品操作](src/ops/product.rs) 处理安装来源、安装目录共存检查和结果提示。安装包发现与安装策略分开处理。[候选扫描](src/install/installers.rs) 只查看同目录下的普通 `.exe` 文件，跳过工具本身，按文件名忽略大小写排序。管家和小爱分别匹配 `XiaomiPCManager` 与 `XiaoaiAgent` 子串。手选路径单独验证，不限制渠道和版本命名。
 
@@ -150,7 +154,7 @@ MIPCPlus 3.0.5 的注册包名为 `Higanoneko.MIPCPlus.MiDropExt`，使用独立
 | --- | --- |
 | `discovery.*` | 工具所在目录的 EXE 名称、匹配产品、候选数和扫描错误。保留扫描到的前 128 个 EXE 及后续命中项，`omitted` 给出未列出的数量。 |
 | `detection.*` | 产品根目录、选中版本、组件路径、可用功能和探测异常。`uninstall_entry` 表示使用卸载项指向的版本，`directory` 表示按版本目录选择。 |
-| `download.*` | 下载目标目录、落盘路径、下载进程退出码、耗时和错误。 |
+| `download.*` | 下载目标目录、落盘路径、传输方式、传输结果、字节数、耗时和错误。 |
 | `install.selection`、`install.request`、`install.validated`、`install.product`、`install.launch` | 命令行选包或取消、请求的产品、文件大小、名称匹配结果、解析路径和启动阶段。 |
 | `process.started`、`process.root_exited`、`process.children`、`process.completed` | 引导进程 PID、退出时间、观测到的活动子孙进程 PID 变化、等待结束时取得的引导进程退出码。无法取得时为 `null`。 |
 | `install.before`、`install.finished`、`install.after` | 对比安装前后的版本目录。任务的 `ok` 表示工具调用是否正常返回，仍需用户核实实际安装结果。出错时查看 `error.chain`、`os_code` 和 `io_kind`。 |

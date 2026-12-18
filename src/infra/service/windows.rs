@@ -4,7 +4,11 @@ use std::{
     io, ptr,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::ERROR_SERVICE_DOES_NOT_EXIST, System::Services::*};
+use windows_sys::Win32::{
+    Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE},
+    Storage::FileSystem::DELETE,
+    System::Services::*,
+};
 
 pub(super) struct Handle(SC_HANDLE);
 impl Drop for Handle {
@@ -35,7 +39,7 @@ impl Handle {
             if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) {
                 return Ok(None);
             }
-            return Err(error).context("无法打开互联服务");
+            return Err(error).context("无法打开 Windows 服务");
         }
         Ok(Some(Self(service)))
     }
@@ -195,6 +199,50 @@ impl Handle {
             _ => bail!("服务正处于过渡或暂停状态，请稍后重试"),
         }
     }
+}
+
+pub(crate) fn exists(name: &str) -> Result<bool> {
+    Ok(Handle::open_with(name, SERVICE_QUERY_STATUS)?.is_some())
+}
+
+/// 卸载阶段尽力等待停止。SCM 对仍在使用的服务先标记删除，最后一个句柄关闭后生效。
+pub(crate) fn remove(name: &str) -> Result<bool> {
+    fn pending(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<io::Error>()
+            .and_then(io::Error::raw_os_error)
+            == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32)
+    }
+    let handle = match Handle::open_with(name, DELETE) {
+        Ok(Some(handle)) => handle,
+        Ok(None) => return Ok(false),
+        Err(e) if pending(&e) => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    if let Ok(Some(control)) = Handle::open_with(name, SERVICE_STOP | SERVICE_QUERY_STATUS) {
+        let mut status = SERVICE_STATUS::default();
+        // SAFETY: 两次 SCM 调用都持有控制句柄及对应的可写状态缓冲区。
+        unsafe {
+            if ControlService(control.0, SERVICE_CONTROL_STOP, &mut status) != 0 {
+                let until = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < until
+                    && QueryServiceStatus(control.0, &mut status) != 0
+                    && status.dwCurrentState != SERVICE_STOPPED
+                {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+    // SAFETY: 此句柄专用于请求删除，持有 DELETE 访问权。
+    if unsafe { DeleteService(handle.0) } == 0 {
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_SERVICE_MARKED_FOR_DELETE) => return Ok(true),
+            Some(ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(false),
+            _ => return Err(error).context("删除 Windows 服务失败"),
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn query(name: &str) -> Result<Option<Snapshot>> {

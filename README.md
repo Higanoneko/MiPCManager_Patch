@@ -43,7 +43,7 @@
 
 ### 电脑管家 6.0 命令
 
-以下 PowerShell 示例可以按需单独执行。`status` 只读，`apply` 应用，`revert` 还原。
+以下命令可以在 PowerShell 中按需单独执行。`status` 只读，`apply` 应用，`revert` 还原。MIPCPlus 在启动、刷新、下载、调整路由和管理任务时直接调用 Windows 接口。只有启用「登录后自检」时，Windows 才会在用户登录后运行该项固定的 PowerShell 脚本。
 
 ```powershell
 .\MIPCPlus_CLI.exe status

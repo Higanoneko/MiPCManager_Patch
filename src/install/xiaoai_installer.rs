@@ -1,12 +1,9 @@
 //! 超级小爱安装器启动、等待和安装目录定位。
 
-use crate::install::pc_manager_installer;
+use super::{InstallerFamily, download};
 use anyhow::{Context, Result, bail};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-
-const DOWNLOAD_FALLBACK_NAME: &str = "XiaoaiAgent_Setup.exe";
 
 /// 查找 Patcher 同目录下的超级小爱安装包。
 ///
@@ -17,19 +14,7 @@ pub fn find_local_installers(dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// 下载超级小爱安装包。
 pub fn download_installer(url: &str, target_dir: &Path) -> Result<PathBuf> {
-    let downloaded_name = pc_manager_installer::download_filename(url)?;
-    let needs_xiaoai_fallback = downloaded_name == "XiaomiPCManagerInstaller.exe";
-    let fallback = target_dir.join(DOWNLOAD_FALLBACK_NAME);
-    if needs_xiaoai_fallback && fallback.exists() {
-        bail!("下载目标已存在，为避免覆盖已取消：{}", fallback.display());
-    }
-    let downloaded = pc_manager_installer::download_installer(url, target_dir)?;
-    if !needs_xiaoai_fallback {
-        return Ok(downloaded);
-    }
-    fs::rename(&downloaded, &fallback)
-        .with_context(|| format!("无法将超级小爱安装包重命名为 {}", fallback.display()))?;
-    Ok(fallback)
+    download::save(InstallerFamily::Xiaoai, url, target_dir)
 }
 
 /// 返回安装根目录下版本号最高的目录，不限制具体版本。
@@ -96,6 +81,7 @@ pub(crate) fn is_installer_filename(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::install::validated_executable;
+    use std::fs;
 
     #[test]
     fn discovers_xiaoai_variants_and_ignores_directories_and_other_files() {

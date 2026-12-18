@@ -3,6 +3,10 @@
 mod client;
 pub use client::{Client, detect_client};
 #[cfg(windows)]
+pub(crate) const LEGACY_NAME: &str = "5f71dad9-3e77-4ada-9fad-12c2e761288f";
+#[cfg(windows)]
+pub(crate) const LEGACY_PUBLISHER: &str = "CN=cnbluefire";
+#[cfg(windows)]
 mod deploy;
 #[cfg(windows)]
 mod payload;
