@@ -2,6 +2,7 @@
 //!
 //! - [`continuity`] 配置局域网互联服务的启动顺序与登录检查。
 //! - [`control_center`] 解锁管家 6.0 的控制中心功能，保留真实机型。
+//! - [`phone_drive`] 解锁管家 6.0 的手机盘运行时门控，保留真实机型。
 //! - [`locale`] 处理管家 6.0、旧版管家和独立互联的地区设置。
 //! - [`midrop`] 为小米互传提供 Windows 11 右键菜单和系统分享入口。
 //! - [`device`] 提供安装阶段设备代理和全版本运行期设备伪装。
@@ -21,6 +22,7 @@ pub mod hotkey;
 pub(crate) mod installer_launcher;
 pub mod locale;
 pub mod midrop;
+pub mod phone_drive;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchOutcome {

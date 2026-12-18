@@ -6,7 +6,8 @@ mod rules;
 mod tests;
 
 use super::{
-    CheckStatus, FileChange, FileSnapshot, PatchOutcome, PatchState, Report, Selection, Status,
+    CheckStatus, FileChange, FileSnapshot, PatchOutcome, PatchState, Report, Selection, Source,
+    Status,
 };
 use crate::infra::bytes::{find_bytes, offsets, read_js_ident};
 use anyhow::{Context, Result, ensure};
@@ -230,7 +231,9 @@ pub(super) fn prepare_selected(
 ) -> Result<(Option<FileChange>, Report)> {
     let file = FileSnapshot::read(path)?;
     let scan = Scan::read(file.bytes())?;
-    selection.validate(true, |key| scan.entries.iter().any(|e| e.key == key))?;
+    selection.validate(Source::Settings, |key| {
+        scan.entries.iter().any(|e| e.key == key)
+    })?;
     let changed: Vec<String> = scan
         .entries
         .iter()

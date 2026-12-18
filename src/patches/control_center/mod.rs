@@ -1,9 +1,9 @@
 //! 小米电脑管家 6.0 控制中心功能解锁。使用项目共用的 .NET 元数据读取器和文件事务。
-//! 文件 API 只处理指定 DLL。三端通过同一事务组合 DLL 和本版本设置页。
+//! 文件 API 只处理指定 DLL。三端按选择组合控制中心、设置页和手机盘组件。
 
 pub(crate) mod settings;
 
-use super::{PatchOutcome, PatchState};
+use super::{PatchOutcome, PatchState, phone_drive};
 use crate::{
     infra::{
         dotnet::{self, Method, MethodHeader},
@@ -11,7 +11,7 @@ use crate::{
     },
     install::{self, FileChange, FilePlan, FileSnapshot},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{ops::Range, path::Path};
 
 pub const TARGET_DLL: &str = "XiaomiPCManager.dll";
@@ -161,6 +161,27 @@ fn scan(pe: &PeImage) -> Result<Scan> {
     Ok(Scan { sites, skipped })
 }
 
+/// 功能来源决定校验哪个文件，和界面中的展示列分开。未知标识交给控制中心扫描结果校验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Source {
+    ControlCenter,
+    Settings,
+    PhoneDrive,
+}
+
+impl Source {
+    fn for_key(key: &str) -> Self {
+        if key == phone_drive::FEATURE_KEY {
+            Self::PhoneDrive
+        } else if settings::is_key(key) {
+            Self::Settings
+        } else {
+            Self::ControlCenter
+        }
+    }
+}
+
 /// 选项以扫描到的稳定键为准。显式空选择不能退回全选。
 #[derive(Clone, Copy)]
 pub(crate) enum Selection<'a> {
@@ -176,17 +197,17 @@ impl Selection<'_> {
         }
     }
 
-    fn requested(self, settings: bool) -> bool {
+    pub(crate) fn requested(self, source: Source) -> bool {
         match self {
             Self::All => true,
-            Self::Only(keys) => keys.iter().any(|k| settings::is_key(k) == settings),
+            Self::Only(keys) => keys.iter().any(|k| Source::for_key(k) == source),
         }
     }
 
-    fn validate(self, settings: bool, found: impl Fn(&str) -> bool) -> Result<()> {
+    fn validate(self, source: Source, found: impl Fn(&str) -> bool) -> Result<()> {
         if let Self::Only(keys) = self {
             ensure!(!keys.is_empty(), "请先选择要操作的功能");
-            for key in keys.iter().filter(|k| settings::is_key(k) == settings) {
+            for key in keys.iter().filter(|k| Source::for_key(k) == source) {
                 ensure!(found(key), "当前版本没有可操作的功能 {key}，请刷新状态");
             }
         }
@@ -231,7 +252,9 @@ fn edit_dll(path: &Path, selection: Selection<'_>, apply: bool) -> Result<(FileC
     let scan = scan(&pe)?;
     validate_snapshot(&file.before, &scan)?;
     let Scan { sites, skipped } = scan;
-    selection.validate(false, |key| sites.iter().any(|s| s.name == key))?;
+    selection.validate(Source::ControlCenter, |key| {
+        sites.iter().any(|s| s.name == key)
+    })?;
     for pair in sites.windows(2) {
         if pair[0].code == pair[1].code {
             ensure!(
@@ -370,12 +393,21 @@ pub(crate) enum DllUpdate {
 pub(crate) struct FeatureUpdate {
     pub dll: DllUpdate,
     pub settings: Option<Report>,
+    pub phone_drive: Option<PhoneUpdate>,
 }
 
-/// 两个文件在关进程前完成预检，再交给同一事务。非本工具管理的原件不能补建为备份。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PhoneUpdate {
+    Changed,
+    Unchanged,
+    Skipped(String),
+}
+
+/// 各文件在关进程前完成预检，再交给同一事务。非本工具管理的原件不能补建为备份。
 pub(crate) fn plan_features(
     path: &Path,
     script: Option<&Path>,
+    share: Option<&Path>,
     apply: bool,
     selection: Selection<'_>,
 ) -> Result<FilePlan<FeatureUpdate>> {
@@ -383,7 +415,7 @@ pub(crate) fn plan_features(
         ensure!(!keys.is_empty(), "请先选择要操作的功能");
     }
     let mut files = Vec::new();
-    let settings = if !selection.requested(true) {
+    let settings = if !selection.requested(Source::Settings) {
         None
     } else if let Some(script) = script {
         let (file, report) =
@@ -397,7 +429,30 @@ pub(crate) fn plan_features(
         );
         None
     };
-    let dll = if !selection.requested(false) {
+    let phone_drive = if !selection.requested(Source::PhoneDrive) {
+        None
+    } else if let Some(share) = share {
+        use phone_drive::Preparation;
+        match phone_drive::prepare_selected(share, apply).context("手机盘组件预检失败")? {
+            Preparation::Change(file) => {
+                files.push(file);
+                Some(PhoneUpdate::Changed)
+            }
+            Preparation::Unchanged => Some(PhoneUpdate::Unchanged),
+            Preparation::Incompatible(reason) if matches!(selection, Selection::All) => {
+                Some(PhoneUpdate::Skipped(reason))
+            }
+            Preparation::Incompatible(reason) => bail!("手机盘组件不兼容：{reason}"),
+        }
+    } else {
+        ensure!(
+            matches!(selection, Selection::All),
+            "当前版本缺少 {}，请刷新状态",
+            phone_drive::TARGET_DLL,
+        );
+        None
+    };
+    let dll = if !selection.requested(Source::ControlCenter) {
         DllUpdate::NotSelected
     } else if !apply
         && matches!(selection, Selection::All)
@@ -415,5 +470,12 @@ pub(crate) fn plan_features(
         }
         DllUpdate::Changed(report)
     };
-    Ok(FilePlan::new(files, FeatureUpdate { dll, settings }))
+    Ok(FilePlan::new(
+        files,
+        FeatureUpdate {
+            dll,
+            settings,
+            phone_drive,
+        },
+    ))
 }

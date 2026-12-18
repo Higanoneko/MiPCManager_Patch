@@ -30,7 +30,7 @@ enum Command {
         #[command(subcommand)]
         action: MidropAction,
     },
-    /// 6.0 控制中心和设置页解锁（保留真实机型，驱动与性能调整随设备显示）
+    /// 6.0 控制中心、设置页和文件服务（不修改机型，驱动与性能调整随设备显示）
     ControlCenter {
         #[command(subcommand)]
         action: ControlAction,
@@ -154,7 +154,7 @@ struct ControlOptions {
     dll: Option<PathBuf>,
     #[arg(long)]
     no_kill: bool,
-    /// 功能标识，可重复传入或用逗号分隔，例如 RemoteFileManager,MeetingAssistant
+    /// 功能标识，可重复传入或用逗号分隔，例如 RemoteFileManager,MeetingAssistant,PhoneDrive
     #[arg(long = "feature", value_delimiter = ',', value_parser = clap::builder::NonEmptyStringValueParser::new())]
     features: Vec<String>,
 }

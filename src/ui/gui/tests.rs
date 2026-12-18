@@ -195,6 +195,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                     "IsNfcShareSupported",
                     "IsTouchpadInstallationGuideSupported",
                     "RemoteFileManager",
+                    "PhoneDrive",
                     "MeetingAssistant",
                     "AnomalyRepair",
                     "DiskSpaceReminder",
@@ -209,7 +210,10 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                 .map(|(i, key)| ops::ControlFeature {
                     key: key.into(),
                     settings: i >= 7,
-                    applied: matches!(i, 2 | 7 | 14),
+                    applied: matches!(
+                        key,
+                        "IsSmartTrackSupported" | "RemoteFileManager" | "ScreenTouch"
+                    ),
                 })
                 .collect(),
                 installers: vec![
@@ -231,24 +235,26 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                     "XiaomiPCManager 6.0.2.47",
                     "  6.0 剪贴板地区覆盖：未应用",
                     "    当前用户=未设置，系统服务=未设置",
-                    "  控制中心功能解锁：未应用（0/7 项）",
+                    "  控制中心功能解锁：部分应用（1/7 项）",
                     "    未应用 · 触控板安装引导",
                     "    未应用 · 人像居中",
                     "    未应用 · AI 降噪",
-                    "    未应用 · 智能跟踪拾音",
+                    "    已应用 · 智能跟踪拾音",
                     "    未应用 · 字幕转录",
                     "    未应用 · NFC 分享",
                     "    未应用 · 控制中心智能跟踪入口",
-                    "  设置页功能入口：未应用（0/9 组）",
-                    "    未应用 · 文件服务",
+                    "  设置页功能入口：部分应用（2/9 组）",
+                    "    已应用 · 文件服务（手机查看电脑）",
                     "    未应用 · 会议助手（智能跟踪降噪、会议宽带保护）",
                     "    未应用 · 异常修复",
                     "    未应用 · 磁盘空间不足提醒",
                     "    未应用 · 触控板设置和轻触点击",
                     "    未应用 · 小米网络模组（需检测到模组）",
                     "    未应用 · AI 屏幕亮度（保留硬件探测）",
-                    "    未应用 · 屏幕触控（需触摸输入）",
+                    "    已应用 · 屏幕触控（需触摸输入）",
                     "    未应用 · OSD 数字锁定键通知（NumLock）",
+                    "  手机盘功能解锁：未应用（0/1 项）",
+                    "    未应用 · 文件服务（电脑查看手机）",
                     "  局域网互联：启动配置 0/3 项就绪，运行中",
                     "  鼠标快捷键: 未应用",
                     "  -- 音频流转广播模式 --",
@@ -281,9 +287,24 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         app.set_show_controls(true);
         app.invoke_submit_controls(true);
         assert!(!app.get_busy() && app.get_show_controls());
-        app.invoke_select_control(2, true);
-        app.invoke_select_control(8, true);
-        app.invoke_select_control(8, true);
+        // 按功能标识操作，新增或调整设置项时仍能核对同一组勾选和截图。
+        let controls = app.get_controls();
+        let index_of = |key: &str| {
+            controls
+                .iter()
+                .position(|choice| choice.key == key)
+                .unwrap_or_else(|| panic!("未显示功能 {key}"))
+        };
+        let tracking = index_of("IsSmartTrackSupported");
+        let meeting = index_of("MeetingAssistant");
+        let on_phone = index_of("RemoteFileManager");
+        let on_pc = index_of("PhoneDrive");
+        assert_eq!(on_pc, on_phone + 1);
+        assert!(controls.row_data(on_phone).unwrap().applied);
+        assert!(!controls.row_data(on_pc).unwrap().applied);
+        app.invoke_select_control(tracking as i32, true);
+        app.invoke_select_control(meeting as i32, true);
+        app.invoke_select_control(meeting as i32, true);
         assert_eq!(app.get_selected_count(), 2);
         snapshot(&app, &format!("controls-{name}"));
         #[cfg(debug_assertions)]
@@ -296,16 +317,19 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             .expect("缺少文件服务复选框");
             item.invoke_accessible_default_action();
             assert_eq!(app.get_selected_count(), 3);
+            assert!(controls.row_data(on_phone).unwrap().selected);
+            assert!(!controls.row_data(on_pc).unwrap().selected);
             assert_eq!(item.accessible_checked(), Some(true));
             item
         };
         app.invoke_select_controls(true);
-        assert_eq!(app.get_selected_count(), 16);
+        assert_eq!(app.get_selected_count(), 17);
         app.invoke_select_controls(false);
         #[cfg(debug_assertions)]
         assert_eq!(checkbox.accessible_checked(), Some(false));
         assert_eq!(app.get_selected_count(), 0);
-        assert!(app.get_controls().row_data(2).unwrap().applied);
+        assert!(controls.row_data(tracking).unwrap().applied);
+        assert!(!controls.row_data(meeting).unwrap().applied);
         app.invoke_select_control(0, true);
         let escape = slint::platform::Key::Escape;
         app.window().dispatch_event(WindowEvent::KeyPressed {
