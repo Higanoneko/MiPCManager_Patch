@@ -83,8 +83,7 @@ fn show_status(app: &AppWindow, status: ops::InstallationStatus) {
     app.set_selected_count(0);
     let features = status.features;
     app.set_full_features(features.manager);
-    app.set_legacy_device_supported(features.device == ops::DeviceSupport::Legacy);
-    app.set_legacy_device_restore(features.device == ops::DeviceSupport::RestoreOnly);
+    app.set_device_supported(features.device == ops::DeviceSupport::Available);
     app.set_xiaoai_available(features.xiaoai);
     app.set_continuity_available(features.continuity);
     app.set_control_center_supported(features.control_center);

@@ -73,7 +73,6 @@ enum PatchRow {
     Hotkey,
     Audio,
     Device,
-    LegacyRestore,
     Xiaoai,
 }
 
@@ -96,8 +95,7 @@ impl PatchRow {
             rows.extend([Self::Hotkey, Self::Audio]);
         }
         match features.device {
-            ops::DeviceSupport::Legacy => rows.push(Self::Device),
-            ops::DeviceSupport::RestoreOnly => rows.push(Self::LegacyRestore),
+            ops::DeviceSupport::Available => rows.push(Self::Device),
             ops::DeviceSupport::Unavailable => {}
         }
         if features.xiaoai {
@@ -115,7 +113,6 @@ impl PatchRow {
             PatchRow::Camera => i18n::tr("patch.camera.detail", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.detail", lang),
             PatchRow::Audio => i18n::tr("patch.audio.detail", lang),
-            PatchRow::LegacyRestore => i18n::tr("patch.legacy.restore", lang),
             PatchRow::Device => i18n::tr("patch.device.detail", lang),
             PatchRow::Xiaoai => i18n::tr("patch.xiaoai.detail", lang),
         }
@@ -130,7 +127,6 @@ impl PatchRow {
             PatchRow::Camera => i18n::tr("patch.camera.desc", lang),
             PatchRow::Hotkey => i18n::tr("patch.hotkey.desc", lang),
             PatchRow::Audio => i18n::tr("patch.audio.desc", lang),
-            PatchRow::LegacyRestore => i18n::tr("patch.legacy.restore.desc", lang),
             PatchRow::Device => i18n::tr("patch.device.desc", lang),
             PatchRow::Xiaoai => i18n::tr("patch.xiaoai.desc", lang),
         }
@@ -144,7 +140,6 @@ impl PatchRow {
                 .into_iter()
                 .map(|action| i18n::tr(action.label_key(), lang).to_owned())
                 .collect(),
-            PatchRow::LegacyRestore => vec![i18n::tr("btn.revert", lang).to_owned()],
             PatchRow::Audio => vec![
                 i18n::tr("btn.wifi", lang).to_string(),
                 i18n::tr("btn.lan", lang).to_string(),
@@ -249,7 +244,7 @@ impl PatchRow {
                 let label = i18n::tr("tui.op.device.apply", lang).replace("{model}", &model);
                 app.start_operation(label, move || ops::apply_device(&model, None, false));
             }
-            (PatchRow::Device, 1) | (PatchRow::LegacyRestore, 0) => {
+            (PatchRow::Device, 1) => {
                 let label = i18n::tr("tui.op.device.revert", lang).to_string();
                 app.start_operation(label, || ops::revert_device(None, false));
             }
@@ -1288,27 +1283,24 @@ mod tests {
     }
 
     #[test]
-    fn only_legacy_managers_show_the_model_selector() {
+    fn all_manager_versions_show_the_model_selector() {
         for support in [
             ops::DeviceSupport::Unavailable,
-            ops::DeviceSupport::Legacy,
-            ops::DeviceSupport::RestoreOnly,
+            ops::DeviceSupport::Available,
         ] {
-            let legacy = support == ops::DeviceSupport::Legacy;
             let rows = PatchRow::available(ops::Features {
                 manager: true,
                 device: support,
-                control_center: !legacy,
-                camera: legacy,
+                control_center: true,
+                camera: false,
                 ..Default::default()
             });
-            assert_eq!(rows.contains(&PatchRow::Device), legacy);
             assert_eq!(
-                rows.contains(&PatchRow::LegacyRestore),
-                support == ops::DeviceSupport::RestoreOnly
+                rows.contains(&PatchRow::Device),
+                support == ops::DeviceSupport::Available
             );
-            assert_eq!(rows.contains(&PatchRow::Camera), legacy);
-            assert_eq!(rows.contains(&PatchRow::ControlCenter), !legacy);
+            assert!(!rows.contains(&PatchRow::Camera));
+            assert!(rows.contains(&PatchRow::ControlCenter));
         }
     }
 

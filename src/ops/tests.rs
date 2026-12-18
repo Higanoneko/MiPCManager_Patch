@@ -177,22 +177,38 @@ fn hotkey_resolution_handles_version_root_and_mismartshare() {
 }
 
 #[test]
-fn v6_rejects_legacy_devices_before_writing_anything() {
+fn all_manager_versions_accept_device_spoof_and_components_do_not() {
     let root = tempfile::tempdir().unwrap();
     let version = root.path().join("6.0.0.39");
     let component = version.join(install::MISMART_SHARE_REL);
-    let nested = component.join("bin");
+    let nested = component.join("bin").join("6.0.0.39");
     fs::create_dir_all(&nested).unwrap();
-    for dir in [root.path(), &version, &component, &nested] {
+    let numeric = root.path().join("2026");
+    fs::create_dir(&numeric).unwrap();
+    let legacy = root.path().join("5.8.0.74");
+    let future = root.path().join("7.0.0.1");
+    fs::create_dir(&legacy).unwrap();
+    fs::create_dir(&future).unwrap();
+    for dir in [&version, &legacy, &future] {
+        assert!(device::supported(dir), "{}", dir.display());
+    }
+    let previous = device::try_current_spoof_model().unwrap();
+    for dir in [root.path(), &component, &nested, &numeric] {
         assert!(!device::supported(dir), "{}", dir.display());
         let err = apply_device("TM2430", Some(dir.to_owned()), true).unwrap_err();
-        assert!(format!("{err:#}").contains("control-center"));
+        assert!(format!("{err:#}").contains("版本目录"));
         assert!(!dir.join(device::PROXY_DLL_NAME).exists());
-        assert_eq!(device::try_current_spoof_model().unwrap(), None);
     }
-    let legacy = root.path().join("5.8.0.74");
-    fs::create_dir(&legacy).unwrap();
-    assert!(device::supported(&legacy));
+    assert_eq!(device::try_current_spoof_model().unwrap(), previous);
+    for dir in [&version, &legacy, &future] {
+        apply_device("TM2430", Some(dir.clone()), true).unwrap();
+        assert!(device::proxy_is_current(dir), "{}", dir.display());
+        assert_eq!(
+            device::try_current_spoof_model().unwrap().as_deref(),
+            Some("TM2430")
+        );
+    }
+    device::restore_spoof_model(previous.as_deref()).unwrap();
 }
 
 #[test]

@@ -48,8 +48,7 @@ export component AppWindow inherits Window {
     in property <bool> midrop-trust-enabled;
     in property <bool> midrop-revert-enabled;
     in property <string> midrop-hint;
-    in-out property <bool> legacy-device-supported: false;
-    in-out property <bool> legacy-device-restore: false;
+    in-out property <bool> device-supported: false;
     in-out property <bool> camera-supported: false;
     in-out property <bool> show-confirm: false;
     in-out property <string> confirm-desc;
@@ -352,23 +351,7 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if root.legacy-device-restore: HorizontalLayout {
-                                spacing: 7px;
-                                Text {
-                                    text: root.tr("patch.legacy.restore");
-                                    vertical-alignment: center;
-                                    font-size: 16px;
-                                }
-                                Button {
-                                    enabled: !root.busy;
-                                    height: 30px;
-                                    width: 80px;
-                                    text: root.tr("btn.revert");
-                                    clicked => { root.revert-device(); }
-                                }
-                            }
-
-                            if root.legacy-device-supported: HorizontalLayout {
+                            if root.device-supported: HorizontalLayout {
                                 spacing: 7px;
                                 Text {
                                     text: root.tr("patch.device");

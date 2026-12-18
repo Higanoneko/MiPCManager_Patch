@@ -27,8 +27,7 @@ pub fn xiaoai_available() -> bool {
 pub enum DeviceSupport {
     #[default]
     Unavailable,
-    Legacy,
-    RestoreOnly,
+    Available,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,9 +44,7 @@ pub struct Features {
 impl Features {
     fn for_manager(version: &Path) -> Self {
         let device = if device::supported(version) {
-            DeviceSupport::Legacy
-        } else if device::proxy_is_current(version) {
-            DeviceSupport::RestoreOnly
+            DeviceSupport::Available
         } else {
             DeviceSupport::Unavailable
         };
@@ -280,7 +277,7 @@ fn push_full_installation_status(
         audio::wifi_route_state(&component)
     ));
     match features.device {
-        DeviceSupport::Legacy => {
+        DeviceSupport::Available => {
             let (dll_ok, model) = device::current_state(&version);
             out.push(format!(
                 "  设备伪装：{} | 注册表机型：{}",
@@ -288,13 +285,10 @@ fn push_full_installation_status(
                 model.unwrap_or_else(|| "未设置".to_string())
             ));
         }
-        DeviceSupport::RestoreOnly => {
-            out.push("  检测到旧机型代理，可用 device revert 还原。".into())
-        }
         DeviceSupport::Unavailable => {}
     }
     if series == install::ManagerSeries::Unknown {
-        out.push("  该版本尚未确认机型和控制中心的兼容性。".into());
+        out.push("  该版本尚未确认控制中心的兼容性。".into());
     }
     out.push(format!("安装根目录：{}", root.display()));
     out.push(format!("当前版本目录：{}", version.display()));
@@ -338,7 +332,7 @@ mod tests {
             out.iter()
                 .any(|line| line.contains(&component.display().to_string()))
         );
-        assert_eq!(features.device, DeviceSupport::Unavailable);
+        assert_eq!(features.device, DeviceSupport::Available);
         assert!(!features.camera);
     }
 
@@ -355,7 +349,7 @@ mod tests {
         fs::write(old.join("XiaomiPCManager.dll"), b"legacy").unwrap();
         let legacy = Features::for_manager(&old);
         assert!(legacy.camera);
-        assert_eq!(legacy.device, DeviceSupport::Legacy);
+        assert_eq!(legacy.device, DeviceSupport::Available);
         assert!(!legacy.control_center);
         assert!(!Features::for_manager(&new).control_center);
         for path in [&new, &future] {
@@ -364,7 +358,7 @@ mod tests {
             let features = Features::for_manager(path);
             assert_eq!(features.control_center, path == &new);
             assert!(!features.camera);
-            assert_eq!(features.device, DeviceSupport::Unavailable);
+            assert_eq!(features.device, DeviceSupport::Available);
         }
     }
 }

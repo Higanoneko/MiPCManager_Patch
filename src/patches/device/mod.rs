@@ -17,8 +17,8 @@ const REG_VALUE: &str = "SpoofDevice";
 // 本模块只负责写入用户选定（或自定义）的代号。
 
 pub fn supported(dir: &Path) -> bool {
-    // 显式 --dir 也必须是可识别的旧版目录，不能把安装根或组件子目录当作旧版。
-    install::ManagerSeries::from_dir(dir) == install::ManagerSeries::Legacy
+    // 至少包含主、次版本号。避免将纯数字目录或组件内部的版本目录当作管家。
+    install::version_of_dir(dir).is_some_and(|parts| parts.len() >= 2 && parts[0] > 0)
         && !dir.ancestors().any(|parent| {
             parent
                 .file_name()
@@ -28,7 +28,7 @@ pub fn supported(dir: &Path) -> bool {
 
 pub(crate) fn validate_target(dir: &Path, model: &str) -> Result<()> {
     if !supported(dir) {
-        bail!("请选择旧版管家的版本目录。6.0 请用 control-center apply 解锁功能，保留真实机型。");
+        bail!("请选择小米电脑管家的版本目录：{}", dir.display());
     }
     if model.trim().is_empty() {
         bail!("机型代号不能为空");

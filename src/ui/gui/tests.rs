@@ -179,6 +179,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
             continuity: true,
             control_center: true,
             xiaoai: true,
+            device: ops::DeviceSupport::Available,
             ..Default::default()
         };
         show_status(
@@ -273,7 +274,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(!app.get_midrop_revert_enabled());
         assert!(app.get_continuity_available());
         assert!(app.get_restart_continuity() && app.get_logon_guard());
-        assert!(!app.get_legacy_device_supported());
+        assert!(app.get_device_supported());
         assert!(!app.get_camera_supported());
         assert_eq!(app.get_region(), "CN");
         snapshot(&app, &format!("v6-{name}"));
@@ -347,7 +348,6 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         );
         assert!(!app.get_midrop_trust_enabled() && !app.get_midrop_revert_enabled());
         snapshot(&app, &format!("migrate-{name}"));
-        features.device = ops::DeviceSupport::RestoreOnly;
         features.midrop = ops::MiDropSupport::Restore;
         show_status(
             &app,
@@ -356,7 +356,6 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                 ..Default::default()
             },
         );
-        assert!(app.get_legacy_device_restore());
         assert_eq!(
             app.get_midrop_action_label(),
             i18n::tr("btn.midrop.remove", lang)
@@ -365,8 +364,6 @@ fn renders_version_specific_actions_and_serializes_background_work() {
         assert!(!app.get_midrop_trust_enabled());
         assert!(!app.get_restart_continuity() && !app.get_logon_guard());
         snapshot(&app, &format!("restore-{name}"));
-        assert!(!app.get_legacy_device_supported());
-        features.device = ops::DeviceSupport::Legacy;
         features.midrop = ops::MiDropSupport::InvalidCertificate;
         features.camera = true;
         features.control_center = false;
@@ -378,8 +375,7 @@ fn renders_version_specific_actions_and_serializes_background_work() {
                 ..Default::default()
             },
         );
-        assert!(!app.get_legacy_device_restore());
-        assert!(app.get_legacy_device_supported());
+        assert!(app.get_device_supported());
         assert!(app.get_camera_supported());
         assert!(
             app.get_midrop_visible()

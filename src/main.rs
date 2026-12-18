@@ -66,7 +66,7 @@ enum Command {
         #[command(subcommand)]
         action: AudioAction,
     },
-    /// 旧版设备伪装（6.0 仅保留还原，请改用 control-center）
+    /// 完整版管家设备伪装（独立操作，6.0 功能解锁无需修改机型）
     Device {
         #[command(subcommand)]
         action: DeviceAction,
@@ -243,7 +243,7 @@ enum AudioAction {
 
 #[derive(Subcommand, Clone)]
 enum DeviceAction {
-    /// 应用旧版设备伪装（6.0 不适用）
+    /// 将所选机型应用到指定的管家版本目录
     Apply {
         /// 机型代号（默认取 devicelist.yaml 首项）
         #[arg(long, default_value = devicelist::default_code())]
