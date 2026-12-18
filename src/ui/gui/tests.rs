@@ -94,8 +94,7 @@ fn check_midrop_actions() {
     }
 }
 
-#[test]
-fn renders_version_specific_actions_and_serializes_background_work() {
+fn test_window() -> AppWindow {
     // 每个进程只能安装一次带事件循环的测试后端。
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: false,
@@ -107,6 +106,67 @@ fn renders_version_specific_actions_and_serializes_background_work() {
     let app = build_window(i18n::Lang::Zh);
     app.window().set_size(slint::LogicalSize::new(1280., 720.));
     app.show().unwrap();
+    app
+}
+
+#[test]
+#[ignore = "只读本机安装状态，独立运行以隔离 Slint 后端和进程计数"]
+fn native_refresh_starts_no_child_processes() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr;
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+
+    // 仅通过 Job 的累计值观测当前测试进程，即使控制台瞬间退出也不会漏计。
+    // 不设进程数限制，不阻止子进程启动，不接管已打开的 MIPCPlus 窗口。
+    let job = unsafe {
+        let raw = CreateJobObjectW(ptr::null(), ptr::null());
+        assert!(!raw.is_null(), "{}", std::io::Error::last_os_error());
+        let job = OwnedHandle::from_raw_handle(raw);
+        assert_ne!(
+            AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        job
+    };
+    let check = |step| {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: 只读取本次创建的 Job，缓冲区与查询类别、长度一致。
+        unsafe {
+            assert_ne!(
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    ptr::from_mut(&mut info).cast(),
+                    size_of_val(&info) as u32,
+                    ptr::null_mut()
+                ),
+                0,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+        }
+        assert_eq!(info.TotalProcesses, 1, "{step}启动了额外的子进程");
+    };
+    let app = test_window();
+    refresh(&app);
+    wait_for_completion(&app);
+    assert!(!app.get_status_text().is_empty());
+    check("启动");
+    app.invoke_refresh();
+    wait_for_completion(&app);
+    check("手动刷新");
+    run_patch(&app, "只读模拟", || Ok(vec!["完成".into()]));
+    wait_for_completion(&app);
+    assert!(app.get_log_text().contains("完成"));
+    check("操作后刷新");
+    app.hide().unwrap();
+}
+
+#[test]
+fn renders_version_specific_actions_and_serializes_background_work() {
+    let app = test_window();
     check_midrop_actions();
     for (lang, name, width) in [(i18n::Lang::Zh, "cn", 1280), (i18n::Lang::En, "en", 1100)] {
         let app = build_window(lang);

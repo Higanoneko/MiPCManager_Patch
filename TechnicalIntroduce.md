@@ -178,7 +178,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
 - [控制中心集成测试](tests/control_center.rs) 从 [C# 样本](tests/fixtures/ControlCenter.cs) 生成 AnyCPU 和 x64 程序集。分别模拟含 6 项和 7 项判断的版本，检查跳过不兼容方法、重复应用、备份冲突和精确还原。样本中的方法数不是对厂商版本的假设。CLI 测试使用临时目录、`--no-kill` 和地区命令的 `--no-registry`。
-- [互联测试](src/patches/continuity/tests.rs) 以模拟服务、临时目录和离线 PowerShell 对象验证状态重试、冲突和重启顺序。无需注册真实任务。
+- [互联测试](src/patches/continuity/tests.rs) 使用模拟服务和临时目录验证重试、冲突和恢复顺序。[任务身份测试](src/infra/scheduler.rs) 只构造内存中的 COM 定义。[登录自检测试](tests/logon.rs) 以离线对象验证固定脚本。测试不注册任务。
+- 单独运行 `cargo test --locked --bin MIPCPlus_GUI -- tests::native_refresh_starts_no_child_processes --ignored --exact` 可以用本机只读状态和内存窗口检查启动、手动刷新和模拟操作后的刷新。Windows Job 累计进程数会计入瞬间退出的子进程。
 - [地区测试](src/patches/locale/tests.rs) 和 [服务测试](src/infra/service.rs) 使用内存配置和模拟服务。测试包括地区切换、原值缺失、配置冲突、部分写入失败、服务原先停止及重启失败。
 - [GUI 测试](src/ui/gui/tests.rs) 使用 Slint 软件渲染后端。设置 `MIPCM_GUI_SNAPSHOTS` 为输出目录后运行 `cargo test --locked --bin MIPCPlus_GUI` 可以保存中英文预览。[TUI 测试](src/ui/tui/app.rs) 使用内存终端，覆盖中英文换行、确认框、重复按键与工作线程退出。
 - 外部厂商样本测试默认忽略。可通过 `MIPCM_CAMERA_FIXTURE` 指定旧版 `PcControlCenter.dll`，`MIPCM_AUDIO_FIXTURE` 指定音频文件目录，`MIPCM_PCC_FIXTURE` 指定独立互联的 `micont_rtm.dll`。用 `cargo test --locked --lib -- --ignored --list` 查看其他样本要求。

@@ -83,6 +83,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_JobObjects"] }
+
 [dev-dependencies]
 tempfile = "3"
 i-slint-backend-testing = { version = "1.18", features = ["renderer-software"] }
